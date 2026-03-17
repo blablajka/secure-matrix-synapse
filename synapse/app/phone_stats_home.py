@@ -20,9 +20,13 @@
 #
 import logging
 import math
-import resource
 import sys
 from typing import TYPE_CHECKING, Mapping, Sized
+
+try:
+    import resource
+except ImportError:  # pragma: no cover - only exercised on platforms without resource.
+    resource = None  # type: ignore[assignment]
 
 from prometheus_client import Gauge
 
@@ -50,7 +54,7 @@ Phone home stats are sent every 3 hours
 
 # Contains the list of processes we will be monitoring
 # currently either 0 or 1
-_stats_process: list[tuple[int, "resource.struct_rusage"]] = []
+_stats_process: list[tuple[int, object]] = []
 
 # Gauges to expose monthly active user control metrics
 current_mau_gauge = Gauge(
@@ -78,12 +82,12 @@ registered_reserved_users_mau_gauge = Gauge(
 def phone_stats_home(
     hs: "HomeServer",
     stats: JsonDict,
-    stats_process: list[tuple[int, "resource.struct_rusage"]] = _stats_process,
+    stats_process: list[tuple[int, object]] = _stats_process,
 ) -> "defer.Deferred[None]":
     async def _phone_stats_home(
         hs: "HomeServer",
         stats: JsonDict,
-        stats_process: list[tuple[int, "resource.struct_rusage"]] = _stats_process,
+        stats_process: list[tuple[int, object]] = _stats_process,
     ) -> None:
         """Collect usage statistics and send them to the configured endpoint.
 
@@ -106,21 +110,27 @@ def phone_stats_home(
         #
         # Performance statistics. Keep this early in the function to maintain reliability of `test_performance_100` test.
         #
-        old = stats_process[0]
-        new = (now, resource.getrusage(resource.RUSAGE_SELF))
-        stats_process[0] = new
-
-        # Get RSS in bytes
-        stats["memory_rss"] = new[1].ru_maxrss
-
-        # Get CPU time in % of a single core, not % of all cores
-        used_cpu_time = (new[1].ru_utime + new[1].ru_stime) - (
-            old[1].ru_utime + old[1].ru_stime
-        )
-        if used_cpu_time == 0 or new[0] == old[0]:
+        if resource is None:
+            stats["memory_rss"] = 0
             stats["cpu_average"] = 0
         else:
-            stats["cpu_average"] = math.floor(used_cpu_time / (new[0] - old[0]) * 100)
+            old = stats_process[0]
+            new = (now, resource.getrusage(resource.RUSAGE_SELF))
+            stats_process[0] = new
+
+            # Get RSS in bytes
+            stats["memory_rss"] = new[1].ru_maxrss
+
+            # Get CPU time in % of a single core, not % of all cores
+            used_cpu_time = (new[1].ru_utime + new[1].ru_stime) - (
+                old[1].ru_utime + old[1].ru_stime
+            )
+            if used_cpu_time == 0 or new[0] == old[0]:
+                stats["cpu_average"] = 0
+            else:
+                stats["cpu_average"] = math.floor(
+                    used_cpu_time / (new[0] - old[0]) * 100
+                )
 
         #
         # General statistics
@@ -209,9 +219,12 @@ def start_phone_stats_home(hs: "HomeServer") -> None:
 
     def performance_stats_init() -> None:
         _stats_process.clear()
-        _stats_process.append(
-            (int(hs.get_clock().time()), resource.getrusage(resource.RUSAGE_SELF))
-        )
+        if resource is None:
+            _stats_process.append((int(hs.get_clock().time()), object()))
+        else:
+            _stats_process.append(
+                (int(hs.get_clock().time()), resource.getrusage(resource.RUSAGE_SELF))
+            )
 
     # Rather than update on per session basis, batch up the requests.
     # If you increase the loop period, the accuracy of user_daily_visits

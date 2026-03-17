@@ -85,6 +85,9 @@ class PresenceStatusRestServlet(RestServlet):
     async def on_PUT(
         self, request: SynapseRequest, user_id: str
     ) -> tuple[int, JsonDict]:
+        if not self.hs.config.server.track_presence:
+            return 200, {}
+
         requester = await self.auth.get_user_by_req(request)
         user = UserID.from_string(user_id)
 

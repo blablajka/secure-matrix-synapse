@@ -24,6 +24,19 @@ from typing import TYPE_CHECKING, Mapping
 from twisted.web.resource import Resource
 
 from synapse.rest.synapse.client.federation_whitelist import FederationWhitelistResource
+from synapse.rest.synapse.client.local_dm import (
+    LocalDmAckResource,
+    LocalDmMailboxLookupResource,
+    LocalDmMailboxResource,
+    LocalDmSendResource,
+    LocalDmSyncResource,
+)
+from synapse.rest.synapse.client.local_media_tenor import (
+    TenorImportResource,
+    TenorProxyResource,
+    TenorSearchResource,
+    TenorTrendingResource,
+)
 from synapse.rest.synapse.client.new_user_consent import NewUserConsentResource
 from synapse.rest.synapse.client.pick_idp import PickIdpResource
 from synapse.rest.synapse.client.pick_username import pick_username_resource
@@ -54,6 +67,15 @@ def build_synapse_client_resource_tree(hs: "HomeServer") -> Mapping[str, Resourc
         "/_synapse/client/sso_register": SsoRegisterResource(hs),
         # Unsubscribe to notification emails link
         "/_synapse/client/unsubscribe": UnsubscribeResource(hs),
+        LocalDmMailboxResource.PATH: LocalDmMailboxResource(hs),
+        LocalDmMailboxLookupResource.PATH: LocalDmMailboxLookupResource(hs),
+        LocalDmSendResource.PATH: LocalDmSendResource(hs),
+        LocalDmSyncResource.PATH: LocalDmSyncResource(hs),
+        LocalDmAckResource.PATH: LocalDmAckResource(hs),
+        TenorTrendingResource.PATH: TenorTrendingResource(hs),
+        TenorSearchResource.PATH: TenorSearchResource(hs),
+        TenorImportResource.PATH: TenorImportResource(hs),
+        TenorProxyResource.PATH: TenorProxyResource(hs),
     }
 
     if hs.config.mas.enabled:

@@ -25,6 +25,7 @@ from synapse.config.homeserver import HomeServerConfig
 from synapse.config.server import ServerConfig, generate_ip_set, is_threepid_reserved
 
 from tests import unittest
+from tests.utils import default_config
 
 
 class ServerConfigTestCase(unittest.TestCase):
@@ -188,6 +189,23 @@ class ServerConfigTestCase(unittest.TestCase):
         )
 
         self.assertEqual(conf["listeners"], expected_listeners)
+
+    def test_local_only_mode_enforces_privacy_defaults(self) -> None:
+        config_dict = default_config("test")
+        config_dict["public_baseurl"] = "https://test/"
+        config_dict["local_only_mode"] = True
+
+        config = HomeServerConfig()
+        config.parse_config_dict(config_dict, "", "")
+
+        self.assertTrue(config.server.local_only_mode)
+        self.assertTrue(config.server.metadata_protection_disable_presence)
+        self.assertTrue(config.server.metadata_protection_disable_typing)
+        self.assertTrue(config.server.metadata_protection_force_private_read_receipts)
+        self.assertTrue(config.server.metadata_protection_strip_user_agent)
+        self.assertFalse(config.server.allow_public_rooms_over_federation)
+        self.assertFalse(config.server.allow_public_rooms_without_auth)
+        self.assertEqual(config.server.user_ips_max_age, 24 * 60 * 60 * 1000)
 
 
 class GenerateIpSetTestCase(unittest.TestCase):

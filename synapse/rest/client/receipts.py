@@ -50,6 +50,9 @@ class ReceiptRestServlet(RestServlet):
         self.read_marker_handler = hs.get_read_marker_handler()
         self.presence_handler = hs.get_presence_handler()
         self._main_store = hs.get_datastores().main
+        self._force_private_read_receipts = (
+            hs.config.server.metadata_protection_force_private_read_receipts
+        )
 
         self._known_receipt_types = {
             ReceiptTypes.READ,
@@ -70,6 +73,9 @@ class ReceiptRestServlet(RestServlet):
                 400,
                 f"Receipt type must be {', '.join(self._known_receipt_types)}",
             )
+
+        if self._force_private_read_receipts and receipt_type == ReceiptTypes.READ:
+            receipt_type = ReceiptTypes.READ_PRIVATE
 
         body = parse_json_object_from_request(request)
 

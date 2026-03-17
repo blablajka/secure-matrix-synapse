@@ -23,12 +23,15 @@ protocols.
 
 An explanation of this protocol is available in docs/tcp_replication.md
 """
-
-import fcntl
 import logging
 import struct
 from inspect import isawaitable
 from typing import TYPE_CHECKING, Any, Collection
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - only exercised on platforms without fcntl.
+    fcntl = None  # type: ignore[assignment]
 
 from prometheus_client import Counter
 from zope.interface import Interface, implementer
@@ -572,7 +575,7 @@ def transport_kernel_read_buffer_size(
     SIOCINQ = 0x541B
     SIOCOUTQ = 0x5411
 
-    if protocol.transport:
+    if protocol.transport and fcntl is not None:
         fileno = protocol.transport.getHandle().fileno()
         if read:
             op = SIOCINQ

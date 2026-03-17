@@ -94,6 +94,11 @@ def _get_requested_host(request: IRequest) -> bytes:
 
 def get_request_user_agent(request: IRequest, default: str = "") -> str:
     """Return the last User-Agent header, or the given default."""
+    hs = getattr(request, "site", None)
+    hs = getattr(hs, "hs", None)
+    if hs and hs.config.server.metadata_protection_strip_user_agent:
+        return default
+
     # There could be raw utf-8 bytes in the User-Agent header.
 
     # N.B. if you don't do this, the logger explodes cryptically

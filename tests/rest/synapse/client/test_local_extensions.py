@@ -1,0 +1,323 @@
+#
+# This file is licensed under the Affero General Public License (AGPL) version 3.
+#
+
+from http import HTTPStatus
+from io import BytesIO
+from unittest.mock import AsyncMock, Mock
+from urllib.parse import urlencode
+
+from twisted.internet.testing import MemoryReactor
+from twisted.web.resource import Resource
+
+from synapse.rest import admin
+from synapse.rest.client import login
+from synapse.rest.synapse.client import build_synapse_client_resource_tree
+from synapse.server import HomeServer
+from synapse.types import JsonDict
+from synapse.util.clock import Clock
+
+from tests import unittest
+
+
+class LocalDmResourceTests(unittest.HomeserverTestCase):
+    servlets = [admin.register_servlets, login.register_servlets]
+
+    def make_homeserver(self, reactor: MemoryReactor, clock: Clock) -> HomeServer:
+        self.http_client = Mock()
+        self.http_client.get_json = AsyncMock(return_value={"results": []})
+        self.http_client.get_file = AsyncMock()
+
+        self.media_repo = Mock()
+        self.media_repo.max_upload_size = 1024 * 1024
+        self.media_repo.create_or_update_content = AsyncMock(
+            return_value="mxc://test/unused"
+        )
+
+        config = self.default_config()
+        config["enable_media_repo"] = False
+        return self.setup_test_homeserver(
+            config=config,
+            media_repository=self.media_repo,
+            proxied_blocklisted_http_client=self.http_client,
+        )
+
+    def create_resource_dict(self) -> dict[str, Resource]:
+        resources = super().create_resource_dict()
+        resources.update(build_synapse_client_resource_tree(self.hs))
+        return resources
+
+    def prepare(self, reactor: MemoryReactor, clock: Clock, hs: HomeServer) -> None:
+        self.alice = self.register_user("alice", "secret")
+        self.alice_tok = self.login("alice", "secret")
+        self.bob = self.register_user("bob", "secret")
+        self.bob_tok = self.login("bob", "secret")
+
+    def test_mailbox_set_and_lookup(self) -> None:
+        channel = self.make_request(
+            "POST",
+            "/_synapse/client/localdm/mailbox",
+            {
+                "mailbox_id": "mailbox-alice",
+                "key_bundle": {"curve25519": "alice-key"},
+                "fallback_key_bundle": {"curve25519": "alice-fallback"},
+            },
+            access_token=self.alice_tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.OK, channel.text_body)
+
+        channel = self.make_request(
+            "GET",
+            f"/_synapse/client/localdm/mailbox_lookup?user_id={self.alice}",
+            access_token=self.bob_tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.OK, channel.text_body)
+        self.assertEqual(channel.json_body["mailbox_id"], "mailbox-alice")
+        self.assertEqual(channel.json_body["key_bundle"], {"curve25519": "alice-key"})
+        self.assertEqual(
+            channel.json_body["fallback_key_bundle"], {"curve25519": "alice-fallback"}
+        )
+
+    def test_send_sync_ack_roundtrip(self) -> None:
+        self.make_request(
+            "POST",
+            "/_synapse/client/localdm/mailbox",
+            {
+                "mailbox_id": "mailbox-bob",
+                "key_bundle": {"curve25519": "bob-key"},
+            },
+            access_token=self.bob_tok,
+            shorthand=False,
+        )
+
+        send_channel = self.make_request(
+            "POST",
+            "/_synapse/client/localdm/send",
+            {
+                "recipient_user_id": self.bob,
+                "conversation_token": "dm-1",
+                "envelope_ciphertext": "opaque-envelope",
+                "content_type": "application/octet-stream",
+                "padded_length": 32,
+                "is_noise": False,
+            },
+            access_token=self.alice_tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(send_channel.code, HTTPStatus.OK, send_channel.text_body)
+        stream_id = send_channel.json_body["stream_id"]
+        queued_at = send_channel.json_body["queued_at"]
+
+        row = self.get_success(
+            self.hs.get_datastores().main.db_pool.simple_select_one(
+                table="local_dm_envelopes",
+                keyvalues={"stream_id": stream_id},
+                retcols=(
+                    "recipient_user_id",
+                    "recipient_mailbox_id",
+                    "available_after_ts",
+                    "conversation_token",
+                ),
+                desc="get_local_dm_envelope_for_test",
+            )
+        )
+        (
+            recipient_user_id,
+            recipient_mailbox_id,
+            available_after_ts,
+            conversation_token,
+        ) = row
+        self.assertEqual(recipient_user_id, self.bob)
+        self.assertEqual(recipient_mailbox_id, "mailbox-bob")
+        self.assertEqual(conversation_token, "dm-1")
+        self.assertLessEqual(available_after_ts - queued_at, 150)
+        self.assertGreaterEqual(available_after_ts - queued_at, 0)
+
+        self.reactor.advance(1)
+
+        sync_channel = self.make_request(
+            "GET",
+            "/_synapse/client/localdm/sync?from=0&limit=10",
+            access_token=self.bob_tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(sync_channel.code, HTTPStatus.OK, sync_channel.text_body)
+        self.assertEqual(len(sync_channel.json_body["envelopes"]), 1)
+        self.assertEqual(
+            sync_channel.json_body["envelopes"][0]["envelope_ciphertext"],
+            "opaque-envelope",
+        )
+
+        ack_channel = self.make_request(
+            "POST",
+            "/_synapse/client/localdm/ack",
+            {"stream_ids": [stream_id]},
+            access_token=self.bob_tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(ack_channel.code, HTTPStatus.OK, ack_channel.text_body)
+        self.assertEqual(ack_channel.json_body, {"deleted": 1})
+
+        sync_channel = self.make_request(
+            "GET",
+            "/_synapse/client/localdm/sync?from=0&limit=10",
+            access_token=self.bob_tok,
+            shorthand=False,
+        )
+        self.assertEqual(sync_channel.code, HTTPStatus.OK, sync_channel.text_body)
+        self.assertEqual(sync_channel.json_body["envelopes"], [])
+
+    def test_remote_recipient_is_rejected(self) -> None:
+        channel = self.make_request(
+            "POST",
+            "/_synapse/client/localdm/send",
+            {
+                "recipient_user_id": "@remote:elsewhere.example",
+                "conversation_token": "dm-remote",
+                "envelope_ciphertext": "opaque-envelope",
+            },
+            access_token=self.alice_tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.BAD_REQUEST)
+        self.assertEqual(channel.json_body["errcode"], "M_UNKNOWN")
+
+
+class LocalTenorResourceTests(unittest.HomeserverTestCase):
+    servlets = [admin.register_servlets, login.register_servlets]
+
+    def make_homeserver(self, reactor: MemoryReactor, clock: Clock) -> HomeServer:
+        self.http_client = Mock()
+        self.http_client.get_json = AsyncMock()
+        self.http_client.get_file = AsyncMock()
+
+        self.media_repo = Mock()
+        self.media_repo.max_upload_size = 1024 * 1024
+        self.media_repo.create_or_update_content = AsyncMock(
+            return_value="mxc://test/mediaid"
+        )
+
+        config = self.default_config()
+        config["public_baseurl"] = "https://chat.test/"
+        config["enable_media_repo"] = False
+        return self.setup_test_homeserver(
+            config=config,
+            proxied_blocklisted_http_client=self.http_client,
+            media_repository=self.media_repo,
+        )
+
+    def create_resource_dict(self) -> dict[str, Resource]:
+        resources = super().create_resource_dict()
+        resources.update(build_synapse_client_resource_tree(self.hs))
+        return resources
+
+    def prepare(self, reactor: MemoryReactor, clock: Clock, hs: HomeServer) -> None:
+        self.user_id = self.register_user("trinity", "zion")
+        self.tok = self.login("trinity", "zion")
+
+    def test_search_rewrites_preview_urls(self) -> None:
+        self.http_client.get_json.return_value = {
+            "results": [
+                {
+                    "id": "tenor-1",
+                    "content_description": "wave",
+                    "media_formats": {
+                        "tinywebp": {"url": "https://media.tenor.com/preview.webp"},
+                        "webp": {"url": "https://media.tenor.com/full.webp"},
+                    },
+                }
+            ]
+        }
+
+        channel = self.make_request(
+            "GET",
+            "/_synapse/client/localmedia/tenor/search?q=hello&kind=sticker",
+            access_token=self.tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.OK, channel.text_body)
+        self.assertEqual(channel.json_body["items"][0]["kind"], "sticker")
+        self.assertEqual(
+            channel.json_body["items"][0]["preview_url"],
+            "https://chat.test/_synapse/client/localmedia/tenor/proxy?"
+            + urlencode({"url": "https://media.tenor.com/preview.webp"}),
+        )
+        awaited_url = self.http_client.get_json.await_args.args[0]
+        self.assertIn("searchfilter=sticker%2C-static", awaited_url)
+        self.assertIn("q=hello", awaited_url)
+
+    def test_import_rehosts_media(self) -> None:
+        async def get_file(
+            url: str,
+            output_stream: BytesIO,
+            max_size: int | None = None,
+        ) -> tuple[int, dict[bytes, list[bytes]], str, int]:
+            output_stream.write(b"gif-bytes")
+            return (
+                len(b"gif-bytes"),
+                {b"Content-Type": [b"image/gif"]},
+                url,
+                200,
+            )
+
+        self.http_client.get_file.side_effect = get_file
+
+        channel = self.make_request(
+            "POST",
+            "/_synapse/client/localmedia/tenor/import",
+            {
+                "media_url": "https://media.tenor.com/full.gif",
+                "title": "hello.gif",
+            },
+            access_token=self.tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.OK, channel.text_body)
+        self.assertEqual(channel.json_body["content_uri"], "mxc://test/mediaid")
+        self.assertEqual(channel.json_body["mime_type"], "image/gif")
+        self.assertEqual(
+            channel.json_body["download_url"],
+            "https://chat.test/_matrix/client/v1/media/download/test/mediaid/hello.gif",
+        )
+        self.media_repo.create_or_update_content.assert_awaited_once()
+
+    def test_proxy_streams_remote_preview(self) -> None:
+        async def get_file(
+            url: str,
+            output_stream: BytesIO,
+            max_size: int | None = None,
+        ) -> tuple[int, dict[bytes, list[bytes]], str, int]:
+            output_stream.write(b"preview-bytes")
+            return (
+                len(b"preview-bytes"),
+                {b"Content-Type": [b"image/webp"]},
+                url,
+                200,
+            )
+
+        self.http_client.get_file.side_effect = get_file
+
+        channel = self.make_request(
+            "GET",
+            "/_synapse/client/localmedia/tenor/proxy?"
+            + urlencode({"url": "https://media.tenor.com/preview.webp"}),
+            access_token=self.tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.OK)
+        self.assertEqual(channel.result["body"], b"preview-bytes")
+        self.assertEqual(
+            channel.headers.getRawHeaders(b"Content-Type"),
+            [b"image/webp"],
+        )

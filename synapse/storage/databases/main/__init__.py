@@ -61,6 +61,7 @@ from .experimental_features import ExperimentalFeaturesStore
 from .filtering import FilteringWorkerStore
 from .keys import KeyStore
 from .lock import LockStore
+from .local_dm import LocalDmStore
 from .media_repository import MediaRepositoryStore
 from .metrics import ServerMetricsStore
 from .monthly_active_users import MonthlyActiveUsersWorkerStore
@@ -161,6 +162,7 @@ class DataStore(
     EventForwardExtremitiesStore,
     CacheInvalidationWorkerStore,
     LockStore,
+    LocalDmStore,
     SessionStore,
     TaskSchedulerWorkerStore,
     SlidingSyncStore,

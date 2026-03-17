@@ -21,13 +21,17 @@
 #
 
 import atexit
-import fcntl
 import logging
 import os
 import signal
 import sys
 from types import FrameType, TracebackType
 from typing import NoReturn
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - only exercised on platforms without fcntl.
+    fcntl = None  # type: ignore[assignment]
 
 from synapse.logging.context import (
     LoggingContext,
@@ -42,6 +46,9 @@ def daemonize_process(pid_file: str, logger: logging.Logger, chdir: str = "/") -
     This calls fork(), and has the main process exit. When it returns we will be
     running in the child process.
     """
+
+    if fcntl is None:
+        raise RuntimeError("daemonize_process is not supported on this platform")
 
     # If pidfile already exists, we should read pid from there; to overwrite it, if
     # locking will fail, because locking attempt somehow purges the file contents.

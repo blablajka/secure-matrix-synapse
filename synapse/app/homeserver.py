@@ -215,12 +215,18 @@ class SynapseHomeServer(HomeServer):
             resources["/_matrix/consent"] = consent_resource
 
         if name == "federation":
+            if self.config.server.local_only_mode:
+                logger.info("Skipping federation listener resource in local_only_mode")
+                return resources
             federation_resource: Resource = TransportLayerServer(self)
             if compress:
                 federation_resource = gz_wrap(federation_resource)
             resources[FEDERATION_PREFIX] = federation_resource
 
         if name == "openid":
+            if self.config.server.local_only_mode:
+                logger.info("Skipping openid federation resource in local_only_mode")
+                return resources
             resources[FEDERATION_PREFIX] = TransportLayerServer(
                 self, servlet_groups=["openid"]
             )

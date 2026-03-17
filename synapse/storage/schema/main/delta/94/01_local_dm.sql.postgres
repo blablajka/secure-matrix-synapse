@@ -1,0 +1,27 @@
+CREATE TABLE local_dm_mailboxes (
+    user_id TEXT PRIMARY KEY,
+    mailbox_id TEXT NOT NULL UNIQUE,
+    key_bundle TEXT NOT NULL,
+    fallback_key_bundle TEXT,
+    updated_ts BIGINT NOT NULL
+);
+
+CREATE TABLE local_dm_envelopes (
+    stream_id BIGINT PRIMARY KEY,
+    recipient_user_id TEXT NOT NULL,
+    recipient_mailbox_id TEXT NOT NULL,
+    conversation_token TEXT NOT NULL,
+    envelope_ciphertext TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    padded_length BIGINT NOT NULL,
+    server_received_ts BIGINT NOT NULL,
+    available_after_ts BIGINT NOT NULL,
+    expires_at_ts BIGINT,
+    is_noise BOOLEAN NOT NULL DEFAULT FALSE
+);
+
+CREATE INDEX local_dm_envelopes_recipient_stream_idx
+    ON local_dm_envelopes(recipient_user_id, stream_id);
+
+CREATE INDEX local_dm_envelopes_recipient_available_idx
+    ON local_dm_envelopes(recipient_user_id, available_after_ts, stream_id);

@@ -98,6 +98,7 @@ from synapse.handlers.federation_event import FederationEventHandler
 from synapse.handlers.identity import IdentityHandler
 from synapse.handlers.initial_sync import InitialSyncHandler
 from synapse.handlers.message import EventCreationHandler, MessageHandler
+from synapse.handlers.local_dm import LocalDmHandler
 from synapse.handlers.pagination import PaginationHandler
 from synapse.handlers.password_policy import PasswordPolicyHandler
 from synapse.handlers.presence import (
@@ -1065,6 +1066,10 @@ class HomeServer(metaclass=abc.ABCMeta):
         return MessageHandler(self)
 
     @cache_in_self
+    def get_local_dm_handler(self) -> LocalDmHandler:
+        return LocalDmHandler(self)
+
+    @cache_in_self
     def get_pagination_handler(self) -> PaginationHandler:
         return PaginationHandler(self)
 
@@ -1234,7 +1239,7 @@ class HomeServer(metaclass=abc.ABCMeta):
 
     def should_send_federation(self) -> bool:
         "Should this server be sending federation traffic directly?"
-        return self.config.worker.send_federation
+        return self.config.worker.send_federation and not self.config.server.local_only_mode
 
     @cache_in_self
     def get_request_ratelimiter(self) -> RequestRatelimiter:

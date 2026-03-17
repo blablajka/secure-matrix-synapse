@@ -20,12 +20,20 @@
 #
 
 import logging
-import resource
+
+try:
+    import resource
+except ImportError:  # pragma: no cover - only exercised on platforms without resource.
+    resource = None  # type: ignore[assignment]
 
 logger = logging.getLogger("synapse.app.homeserver")
 
 
 def change_resource_limit(soft_file_no: int) -> None:
+    if resource is None:
+        logger.info("Skipping resource limit changes on this platform")
+        return
+
     try:
         soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
 

@@ -423,6 +423,7 @@ class ServerConfig(Config):
         self.user_agent_suffix = config.get("user_agent_suffix")
         self.use_frozen_dicts = config.get("use_frozen_dicts", False)
         self.serve_server_wellknown = config.get("serve_server_wellknown", False)
+        self.local_only_mode = bool(config.get("local_only_mode", False))
 
         # Whether we should serve a "client well-known":
         #  (a) at .well-known/matrix/client on our client HTTP listener
@@ -489,11 +490,69 @@ class ServerConfig(Config):
                 "use default_identity_server in base config instead."
             )
 
+        metadata_protection_config = config.get("metadata_protection") or {}
+        validate_config(
+            _METADATA_PROTECTION_SCHEMA,
+            metadata_protection_config,
+            ("metadata_protection",),
+        )
+
+        self.metadata_protection_level = metadata_protection_config.get("level", "off")
+
+        metadata_protection_defaults = {
+            "off": {
+                "disable_presence": False,
+                "disable_typing": False,
+                "force_private_read_receipts": False,
+                "strip_user_agent": False,
+            },
+            "basic": {
+                "disable_presence": True,
+                "disable_typing": True,
+                "force_private_read_receipts": True,
+                "strip_user_agent": False,
+            },
+            "enhanced": {
+                "disable_presence": True,
+                "disable_typing": True,
+                "force_private_read_receipts": True,
+                "strip_user_agent": True,
+            },
+        }
+        metadata_defaults = metadata_protection_defaults[self.metadata_protection_level]
+
+        self.metadata_protection_disable_presence = metadata_protection_config.get(
+            "disable_presence",
+            metadata_defaults["disable_presence"],
+        )
+        self.metadata_protection_disable_typing = metadata_protection_config.get(
+            "disable_typing",
+            metadata_defaults["disable_typing"],
+        )
+        self.metadata_protection_force_private_read_receipts = (
+            metadata_protection_config.get(
+                "force_private_read_receipts",
+                metadata_defaults["force_private_read_receipts"],
+            )
+        )
+        self.metadata_protection_strip_user_agent = metadata_protection_config.get(
+            "strip_user_agent",
+            metadata_defaults["strip_user_agent"],
+        )
+
+        if self.local_only_mode:
+            self.metadata_protection_disable_presence = True
+            self.metadata_protection_disable_typing = True
+            self.metadata_protection_force_private_read_receipts = True
+            self.metadata_protection_strip_user_agent = True
+
         # Whether to enable user presence.
         presence_config = config.get("presence") or {}
         presence_enabled = presence_config.get("enabled")
         if presence_enabled is None:
-            presence_enabled = config.get("use_presence", True)
+            presence_enabled = config.get("use_presence")
+        if presence_enabled is None:
+            presence_enabled = not self.metadata_protection_disable_presence
 
         # Whether presence is enabled *at all*.
         self.presence_enabled = bool(presence_enabled)
@@ -563,6 +622,10 @@ class ServerConfig(Config):
                 "allow_public_rooms_over_federation", False
             )
 
+        if self.local_only_mode:
+            self.allow_public_rooms_over_federation = False
+            self.allow_public_rooms_without_auth = False
+
         default_room_version = config.get("default_room_version", DEFAULT_ROOM_VERSION)
 
         # Ensure room version is a str
@@ -625,7 +688,10 @@ class ServerConfig(Config):
             self.forgotten_room_retention_period = None
 
         # How long to keep entries in the `users_ips` table.
-        user_ips_max_age = config.get("user_ips_max_age", "28d")
+        user_ips_max_age = config.get(
+            "user_ips_max_age",
+            "1d" if self.local_only_mode else "28d",
+        )
         if user_ips_max_age is not None:
             self.user_ips_max_age: int | None = self.parse_duration(user_ips_max_age)
         else:
@@ -1135,5 +1201,19 @@ _MANHOLE_SETTINGS_SCHEMA = {
         "password": {"type": "string"},
         "ssh_priv_key_path": {"type": "string"},
         "ssh_pub_key_path": {"type": "string"},
+    },
+}
+
+_METADATA_PROTECTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "level": {
+            "type": "string",
+            "enum": ["off", "basic", "enhanced"],
+        },
+        "disable_presence": {"type": "boolean"},
+        "disable_typing": {"type": "boolean"},
+        "force_private_read_receipts": {"type": "boolean"},
+        "strip_user_agent": {"type": "boolean"},
     },
 }

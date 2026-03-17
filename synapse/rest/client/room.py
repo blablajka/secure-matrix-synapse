@@ -564,6 +564,7 @@ class JoinRoomAliasServlet(ResolveRoomIdMixin, TransactionRestServlet):
     def __init__(self, hs: "HomeServer"):
         super().__init__(hs)
         super(ResolveRoomIdMixin, self).__init__(hs)  # ensure the Mixin is set up
+        self.hs = hs
         self.auth = hs.get_auth()
 
     def register(self, http_server: HttpServer) -> None:
@@ -588,6 +589,24 @@ class JoinRoomAliasServlet(ResolveRoomIdMixin, TransactionRestServlet):
             remote_room_hosts = parse_strings_from_args(
                 args, "server_name", required=False
             )
+
+        if self.hs.config.server.local_only_mode:
+            if remote_room_hosts:
+                raise SynapseError(
+                    403,
+                    "Remote room joins are disabled in local-only mode",
+                    Codes.FORBIDDEN,
+                )
+
+            if ":" in room_identifier:
+                room_server_name = room_identifier.rsplit(":", 1)[1]
+                if room_server_name != self.hs.hostname:
+                    raise SynapseError(
+                        403,
+                        "Remote room joins are disabled in local-only mode",
+                        Codes.FORBIDDEN,
+                    )
+
         room_id, remote_room_hosts = await self.resolve_room_id(
             room_identifier,
             remote_room_hosts,
@@ -637,6 +656,17 @@ class PublicRoomListRestServlet(RestServlet):
 
     async def on_GET(self, request: SynapseRequest) -> tuple[int, JsonDict]:
         server = parse_string(request, "server")
+
+        if (
+            self.hs.config.server.local_only_mode
+            and server
+            and not self.hs.is_mine_server_name(server)
+        ):
+            raise SynapseError(
+                403,
+                "Remote room directory lookups are disabled in local-only mode",
+                Codes.FORBIDDEN,
+            )
 
         try:
             await self.auth.get_user_by_req(request, allow_guest=True)
@@ -688,6 +718,16 @@ class PublicRoomListRestServlet(RestServlet):
         await self.auth.get_user_by_req(request, allow_guest=True)
 
         server = parse_string(request, "server")
+        if (
+            self.hs.config.server.local_only_mode
+            and server
+            and not self.hs.is_mine_server_name(server)
+        ):
+            raise SynapseError(
+                403,
+                "Remote room directory lookups are disabled in local-only mode",
+                Codes.FORBIDDEN,
+            )
         content = parse_json_object_from_request(request)
 
         limit: int | None = int(content.get("limit", 100))
@@ -1475,6 +1515,7 @@ class RoomTypingRestServlet(RestServlet):
         self.hs = hs
         self.presence_handler = hs.get_presence_handler()
         self.auth = hs.get_auth()
+        self._typing_disabled = hs.config.server.metadata_protection_disable_typing
 
         # If we're not on the typing writer instance we should scream if we get
         # requests.
@@ -1485,6 +1526,9 @@ class RoomTypingRestServlet(RestServlet):
     async def on_PUT(
         self, request: SynapseRequest, room_id: str, user_id: str
     ) -> tuple[int, JsonDict]:
+        if self._typing_disabled:
+            return 200, {}
+
         requester = await self.auth.get_user_by_req(request)
 
         if not self._is_typing_writer:

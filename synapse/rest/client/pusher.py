@@ -51,8 +51,12 @@ class PushersRestServlet(RestServlet):
         self.hs = hs
         self.auth = hs.get_auth()
         self._store = hs.get_datastores().main
+        self._local_only_mode = hs.config.server.local_only_mode
 
     async def on_GET(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        if self._local_only_mode:
+            return 200, {"pushers": []}
+
         requester = await self.auth.get_user_by_req(request)
         user_id = requester.user.to_string()
 
@@ -84,8 +88,16 @@ class PushersSetRestServlet(RestServlet):
         self.notifier = hs.get_notifier()
         self.pusher_pool = self.hs.get_pusherpool()
         self._store = hs.get_datastores().main
+        self._local_only_mode = hs.config.server.local_only_mode
 
     async def on_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        if self._local_only_mode:
+            raise SynapseError(
+                403,
+                "Pushers are disabled in local-only mode",
+                Codes.FORBIDDEN,
+            )
+
         requester = await self.auth.get_user_by_req(request)
         user_id = requester.user.to_string()
 
