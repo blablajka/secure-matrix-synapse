@@ -50,7 +50,6 @@ class LocalDmHandler:
         content_type: str,
         padded_length: int | None,
         expires_in_ms: int | None,
-        is_noise: bool,
     ) -> dict[str, int]:
         if not recipient_user_id.endswith(f":{self._server_name}"):
             raise SynapseError(400, "Recipient must be local to this homeserver")
@@ -70,7 +69,6 @@ class LocalDmHandler:
             server_received_ts=(now // 1000) * 1000,
             available_after_ts=now + random.randint(0, self._jitter_max_ms),
             expires_at_ts=(now + expires_in_ms) if expires_in_ms is not None else None,
-            is_noise=is_noise,
         )
         return {
             "stream_id": stream_id,

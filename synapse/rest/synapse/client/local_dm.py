@@ -83,7 +83,6 @@ class LocalDmSendResource(DirectServeJsonResource):
         content_type = body.get("content_type", "application/octet-stream")
         padded_length = body.get("padded_length")
         expires_in_ms = body.get("expires_in_ms")
-        is_noise = body.get("is_noise", False)
 
         if not isinstance(recipient_user_id, str) or not recipient_user_id:
             raise SynapseError(400, "recipient_user_id must be a non-empty string")
@@ -97,8 +96,6 @@ class LocalDmSendResource(DirectServeJsonResource):
             raise SynapseError(400, "padded_length must be an integer")
         if expires_in_ms is not None and not isinstance(expires_in_ms, int):
             raise SynapseError(400, "expires_in_ms must be an integer")
-        if not isinstance(is_noise, bool):
-            raise SynapseError(400, "is_noise must be a boolean")
 
         result = await self._local_dm_handler.send_sealed_message(
             sender_user_id=requester.user.to_string(),
@@ -108,7 +105,6 @@ class LocalDmSendResource(DirectServeJsonResource):
             content_type=content_type,
             padded_length=padded_length,
             expires_in_ms=expires_in_ms,
-            is_noise=is_noise,
         )
         return 200, result
 

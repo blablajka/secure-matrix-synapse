@@ -157,7 +157,10 @@ class LoggingConfig(Config):
     def generate_config_section(
         self, config_dir_path: str, server_name: str, **kwargs: Any
     ) -> str:
-        log_config = os.path.join(config_dir_path, server_name + ".log.config")
+        log_config = os.path.join(config_dir_path, server_name + ".log.config").replace(
+            "\\",
+            "\\\\",
+        )
         return """\
         log_config: "%(log_config)s"
         """ % locals()

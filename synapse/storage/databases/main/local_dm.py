@@ -99,7 +99,6 @@ class LocalDmStore(SQLBaseStore):
         server_received_ts: int,
         available_after_ts: int,
         expires_at_ts: int | None,
-        is_noise: bool,
     ) -> int:
         def _store_local_dm_envelope_txn(txn: LoggingTransaction) -> int:
             stream_id = self._local_dm_envelope_id_gen.get_next()
@@ -117,7 +116,6 @@ class LocalDmStore(SQLBaseStore):
                     "server_received_ts": server_received_ts,
                     "available_after_ts": available_after_ts,
                     "expires_at_ts": expires_at_ts,
-                    "is_noise": is_noise,
                 },
             )
             return stream_id
@@ -141,7 +139,7 @@ class LocalDmStore(SQLBaseStore):
             sql = """
                 SELECT stream_id, recipient_mailbox_id, conversation_token,
                        envelope_ciphertext, content_type, padded_length,
-                       server_received_ts, available_after_ts, expires_at_ts, is_noise
+                       server_received_ts, available_after_ts, expires_at_ts
                 FROM local_dm_envelopes
                 WHERE recipient_user_id = ?
                   AND stream_id > ?
@@ -171,7 +169,6 @@ class LocalDmStore(SQLBaseStore):
                     "server_received_ts": server_received_ts,
                     "available_after_ts": available_after_ts,
                     "expires_at_ts": expires_at_ts,
-                    "is_noise": is_noise,
                 }
                 for (
                     stream_id,
@@ -183,7 +180,6 @@ class LocalDmStore(SQLBaseStore):
                     server_received_ts,
                     available_after_ts,
                     expires_at_ts,
-                    is_noise,
                 ) in txn
             ]
 

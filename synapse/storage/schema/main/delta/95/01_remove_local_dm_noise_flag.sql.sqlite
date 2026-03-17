@@ -1,0 +1,47 @@
+CREATE TABLE local_dm_envelopes_new (
+    stream_id INTEGER PRIMARY KEY,
+    recipient_user_id TEXT NOT NULL,
+    recipient_mailbox_id TEXT NOT NULL,
+    conversation_token TEXT NOT NULL,
+    envelope_ciphertext TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    padded_length BIGINT NOT NULL,
+    server_received_ts BIGINT NOT NULL,
+    available_after_ts BIGINT NOT NULL,
+    expires_at_ts BIGINT
+);
+
+INSERT INTO local_dm_envelopes_new (
+    stream_id,
+    recipient_user_id,
+    recipient_mailbox_id,
+    conversation_token,
+    envelope_ciphertext,
+    content_type,
+    padded_length,
+    server_received_ts,
+    available_after_ts,
+    expires_at_ts
+)
+SELECT
+    stream_id,
+    recipient_user_id,
+    recipient_mailbox_id,
+    conversation_token,
+    envelope_ciphertext,
+    content_type,
+    padded_length,
+    server_received_ts,
+    available_after_ts,
+    expires_at_ts
+FROM local_dm_envelopes;
+
+DROP TABLE local_dm_envelopes;
+
+ALTER TABLE local_dm_envelopes_new RENAME TO local_dm_envelopes;
+
+CREATE INDEX local_dm_envelopes_recipient_stream_idx
+    ON local_dm_envelopes(recipient_user_id, stream_id);
+
+CREATE INDEX local_dm_envelopes_recipient_available_idx
+    ON local_dm_envelopes(recipient_user_id, available_after_ts, stream_id);

@@ -232,7 +232,10 @@ class KeyConfig(Config):
         generate_secrets: bool = False,
         **kwargs: Any,
     ) -> str:
-        base_key_name = os.path.join(config_dir_path, server_name)
+        base_key_name = os.path.join(config_dir_path, server_name).replace(
+            "\\",
+            "\\\\",
+        )
         macaroon_secret_key = ""
         form_secret = ""
 

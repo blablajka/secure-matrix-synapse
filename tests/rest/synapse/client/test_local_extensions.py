@@ -153,6 +153,7 @@ class LocalDmResourceTests(unittest.HomeserverTestCase):
             sync_channel.json_body["envelopes"][0]["envelope_ciphertext"],
             "opaque-envelope",
         )
+        self.assertNotIn("is_noise", sync_channel.json_body["envelopes"][0])
 
         ack_channel = self.make_request(
             "POST",
@@ -189,6 +190,58 @@ class LocalDmResourceTests(unittest.HomeserverTestCase):
 
         self.assertEqual(channel.code, HTTPStatus.BAD_REQUEST)
         self.assertEqual(channel.json_body["errcode"], "M_UNKNOWN")
+
+    def test_local_dm_schema_does_not_store_noise_marker(self) -> None:
+        def get_columns(txn: object) -> list[str]:
+            txn.execute("PRAGMA table_info(local_dm_envelopes)")
+            return [row[1] for row in txn]
+
+        columns = self.get_success(
+            self.hs.get_datastores().main.db_pool.runInteraction(
+                "local_dm_table_info",
+                get_columns,
+            )
+        )
+
+        self.assertNotIn("is_noise", columns)
+
+    def test_expired_envelope_is_not_returned(self) -> None:
+        self.make_request(
+            "POST",
+            "/_synapse/client/localdm/mailbox",
+            {
+                "mailbox_id": "mailbox-bob",
+                "key_bundle": {"curve25519": "bob-key"},
+            },
+            access_token=self.bob_tok,
+            shorthand=False,
+        )
+
+        send_channel = self.make_request(
+            "POST",
+            "/_synapse/client/localdm/send",
+            {
+                "recipient_user_id": self.bob,
+                "conversation_token": "dm-expiring",
+                "envelope_ciphertext": "opaque-envelope",
+                "expires_in_ms": 1,
+            },
+            access_token=self.alice_tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(send_channel.code, HTTPStatus.OK, send_channel.text_body)
+        self.reactor.advance(1)
+
+        sync_channel = self.make_request(
+            "GET",
+            "/_synapse/client/localdm/sync?from=0&limit=10",
+            access_token=self.bob_tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(sync_channel.code, HTTPStatus.OK, sync_channel.text_body)
+        self.assertEqual(sync_channel.json_body["envelopes"], [])
 
 
 class LocalTenorResourceTests(unittest.HomeserverTestCase):
@@ -246,14 +299,45 @@ class LocalTenorResourceTests(unittest.HomeserverTestCase):
 
         self.assertEqual(channel.code, HTTPStatus.OK, channel.text_body)
         self.assertEqual(channel.json_body["items"][0]["kind"], "sticker")
-        self.assertEqual(
-            channel.json_body["items"][0]["preview_url"],
-            "https://chat.test/_synapse/client/localmedia/tenor/proxy?"
-            + urlencode({"url": "https://media.tenor.com/preview.webp"}),
+        preview_url = channel.json_body["items"][0]["preview_url"]
+        self.assertTrue(
+            preview_url.startswith(
+                "https://chat.test/_synapse/client/localmedia/tenor/proxy?token="
+            )
+        )
+        self.assertNotIn("media.tenor.com", preview_url)
+        self.assertNotIn("url=", preview_url)
+        self.assertNotIn(
+            "https://media.tenor.com/full.webp",
+            channel.json_body["items"][0]["media_url"],
         )
         awaited_url = self.http_client.get_json.await_args.args[0]
         self.assertIn("searchfilter=sticker%2C-static", awaited_url)
         self.assertIn("q=hello", awaited_url)
+
+    def test_search_skips_non_tenor_media(self) -> None:
+        self.http_client.get_json.return_value = {
+            "results": [
+                {
+                    "id": "tenor-1",
+                    "content_description": "wave",
+                    "media_formats": {
+                        "tinygif": {"url": "https://example.com/preview.gif"},
+                        "gif": {"url": "https://example.com/full.gif"},
+                    },
+                }
+            ]
+        }
+
+        channel = self.make_request(
+            "GET",
+            "/_synapse/client/localmedia/tenor/search?q=hello&kind=gif",
+            access_token=self.tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.OK, channel.text_body)
+        self.assertEqual(channel.json_body["items"], [])
 
     def test_import_rehosts_media(self) -> None:
         async def get_file(
@@ -289,7 +373,79 @@ class LocalTenorResourceTests(unittest.HomeserverTestCase):
             channel.json_body["download_url"],
             "https://chat.test/_matrix/client/v1/media/download/test/mediaid/hello.gif",
         )
+        self.assertEqual(
+            self.http_client.get_file.await_args.args[0],
+            "https://media.tenor.com/full.gif",
+        )
         self.media_repo.create_or_update_content.assert_awaited_once()
+
+    def test_import_accepts_signed_media_token(self) -> None:
+        async def get_file(
+            url: str,
+            output_stream: BytesIO,
+            max_size: int | None = None,
+        ) -> tuple[int, dict[bytes, list[bytes]], str, int]:
+            output_stream.write(b"gif-bytes")
+            return (
+                len(b"gif-bytes"),
+                {b"Content-Type": [b"image/gif"]},
+                url,
+                200,
+            )
+
+        self.http_client.get_json.return_value = {
+            "results": [
+                {
+                    "id": "tenor-1",
+                    "content_description": "wave",
+                    "media_formats": {
+                        "tinygif": {"url": "https://media.tenor.com/preview.gif"},
+                        "gif": {"url": "https://media.tenor.com/full.gif"},
+                    },
+                }
+            ]
+        }
+        self.http_client.get_file.side_effect = get_file
+
+        search_channel = self.make_request(
+            "GET",
+            "/_synapse/client/localmedia/tenor/search?q=hello&kind=gif",
+            access_token=self.tok,
+            shorthand=False,
+        )
+        self.assertEqual(search_channel.code, HTTPStatus.OK, search_channel.text_body)
+        media_reference = search_channel.json_body["items"][0]["media_url"]
+
+        import_channel = self.make_request(
+            "POST",
+            "/_synapse/client/localmedia/tenor/import",
+            {
+                "media_url": media_reference,
+                "title": "hello.gif",
+            },
+            access_token=self.tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(import_channel.code, HTTPStatus.OK, import_channel.text_body)
+        self.assertEqual(
+            self.http_client.get_file.await_args.args[0],
+            "https://media.tenor.com/full.gif",
+        )
+
+    def test_import_rejects_non_tenor_media_url(self) -> None:
+        channel = self.make_request(
+            "POST",
+            "/_synapse/client/localmedia/tenor/import",
+            {
+                "media_url": "https://example.com/not-tenor.gif",
+                "title": "hello.gif",
+            },
+            access_token=self.tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.BAD_REQUEST, channel.text_body)
 
     def test_proxy_streams_remote_preview(self) -> None:
         async def get_file(
@@ -321,3 +477,24 @@ class LocalTenorResourceTests(unittest.HomeserverTestCase):
             channel.headers.getRawHeaders(b"Content-Type"),
             [b"image/webp"],
         )
+
+    def test_proxy_rejects_non_tenor_media_url(self) -> None:
+        channel = self.make_request(
+            "GET",
+            "/_synapse/client/localmedia/tenor/proxy?"
+            + urlencode({"url": "https://example.com/preview.webp"}),
+            access_token=self.tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.BAD_REQUEST, channel.text_body)
+
+    def test_proxy_rejects_invalid_media_token(self) -> None:
+        channel = self.make_request(
+            "GET",
+            "/_synapse/client/localmedia/tenor/proxy?token=not-a-real-token",
+            access_token=self.tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.BAD_REQUEST, channel.text_body)

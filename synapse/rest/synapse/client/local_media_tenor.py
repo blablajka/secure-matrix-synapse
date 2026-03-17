@@ -2,7 +2,11 @@
 # This file is licensed under the Affero General Public License (AGPL) version 3.
 #
 
+import base64
+import hmac
+import json
 import urllib.parse
+from hashlib import sha256
 from io import BytesIO
 from typing import TYPE_CHECKING, Any
 
@@ -20,13 +24,21 @@ class _TenorBaseResource(DirectServeJsonResource):
     _TENOR_BASE_URL = "https://tenor.googleapis.com/v2"
     _TENOR_CLIENT_KEY = "element_x_android_local"
     _TENOR_API_KEY = "LIVDSRZULELA"
+    _MEDIA_TOKEN_TTL_MS = 24 * 60 * 60 * 1000
 
     def __init__(self, hs: "HomeServer"):
         super().__init__(clock=hs.get_clock())
         self._auth = hs.get_auth()
+        self._clock = hs.get_clock()
         self._http_client = hs.get_proxied_blocklisted_http_client()
         self._media_repo = hs.get_media_repository()
         self._public_baseurl = hs.config.server.public_baseurl.rstrip("/")
+        token_secret = hs.config.key.form_secret or hs.config.key.macaroon_secret_key
+        self._token_secret = (
+            token_secret
+            if isinstance(token_secret, bytes)
+            else token_secret.encode("utf-8")
+        )
 
     def _request_kind(self, request: SynapseRequest) -> str:
         kind = parse_string(request, "kind", default="gif")
@@ -58,8 +70,76 @@ class _TenorBaseResource(DirectServeJsonResource):
         return f"{self._TENOR_BASE_URL}/{endpoint}?{urllib.parse.urlencode(params)}"
 
     def _build_proxy_url(self, remote_url: str) -> str:
-        encoded = urllib.parse.urlencode({"url": remote_url})
+        encoded = urllib.parse.urlencode(
+            {"token": self._encode_media_token(remote_url)}
+        )
         return f"{self._public_baseurl}{TenorProxyResource.PATH}?{encoded}"
+
+    def _is_allowed_media_url(self, remote_url: str) -> bool:
+        parsed = urllib.parse.urlparse(remote_url)
+        hostname = parsed.hostname.lower() if parsed.hostname else None
+        if parsed.scheme != "https" or not hostname:
+            return False
+        return hostname == "tenor.com" or hostname.endswith(".tenor.com")
+
+    def _encode_media_token(self, remote_url: str) -> str:
+        if not self._is_allowed_media_url(remote_url):
+            raise SynapseError(400, "Only Tenor media URLs are supported")
+
+        payload = json.dumps(
+            {
+                "u": remote_url,
+                "exp": self._clock.time_msec() + self._MEDIA_TOKEN_TTL_MS,
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        payload_b64 = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+        signature = hmac.new(
+            self._token_secret,
+            payload_b64.encode("ascii"),
+            sha256,
+        ).hexdigest()
+        return f"{payload_b64}.{signature}"
+
+    def _decode_media_token(self, token: str) -> str:
+        try:
+            payload_b64, signature = token.rsplit(".", 1)
+        except ValueError as e:
+            raise SynapseError(400, "Invalid media token") from e
+
+        expected_signature = hmac.new(
+            self._token_secret,
+            payload_b64.encode("ascii"),
+            sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected_signature, signature):
+            raise SynapseError(400, "Invalid media token")
+
+        padded_payload = payload_b64 + "=" * (-len(payload_b64) % 4)
+        try:
+            payload = json.loads(
+                base64.urlsafe_b64decode(padded_payload.encode("ascii")).decode("utf-8")
+            )
+        except (ValueError, UnicodeDecodeError) as e:
+            raise SynapseError(400, "Invalid media token") from e
+
+        remote_url = payload.get("u")
+        expires_at = payload.get("exp")
+        if not isinstance(remote_url, str) or not isinstance(expires_at, int):
+            raise SynapseError(400, "Invalid media token")
+        if expires_at < self._clock.time_msec():
+            raise SynapseError(400, "Expired media token")
+        if not self._is_allowed_media_url(remote_url):
+            raise SynapseError(400, "Only Tenor media URLs are supported")
+        return remote_url
+
+    def _resolve_media_reference(self, media_reference: str) -> str:
+        if "://" in media_reference:
+            if not self._is_allowed_media_url(media_reference):
+                raise SynapseError(400, "Only Tenor media URLs are supported")
+            return media_reference
+        return self._decode_media_token(media_reference)
 
     def _serialize_items(self, payload: dict[str, Any], kind: str) -> list[JsonDict]:
         results = payload.get("results", [])
@@ -80,13 +160,18 @@ class _TenorBaseResource(DirectServeJsonResource):
             media_url = full.get("url") if isinstance(full, dict) else None
             if not isinstance(preview_url, str) or not isinstance(media_url, str):
                 continue
+            try:
+                preview_proxy_url = self._build_proxy_url(preview_url)
+                media_reference = self._encode_media_token(media_url)
+            except SynapseError:
+                continue
             items.append(
                 {
                     "id": item.get("id"),
                     "title": item.get("content_description") or "",
                     "kind": kind,
-                    "preview_url": self._build_proxy_url(preview_url),
-                    "media_url": media_url,
+                    "preview_url": preview_proxy_url,
+                    "media_url": media_reference,
                 }
             )
         return items
@@ -131,13 +216,14 @@ class TenorImportResource(_TenorBaseResource):
         requester = await self._auth.get_user_by_req(request)
         body = parse_json_object_from_request(request)
 
-        media_url = body.get("media_url")
+        media_reference = body.get("media_token") or body.get("media_url")
         title = body.get("title") or "tenor"
-        if not isinstance(media_url, str) or not media_url:
+        if not isinstance(media_reference, str) or not media_reference:
             raise SynapseError(400, "media_url must be a non-empty string")
         if not isinstance(title, str):
             raise SynapseError(400, "title must be a string")
 
+        media_url = self._resolve_media_reference(media_reference)
         output = BytesIO()
         length, headers, _uri, _code = await self._http_client.get_file(
             media_url,
@@ -175,7 +261,10 @@ class TenorProxyResource(_TenorBaseResource):
 
     async def _async_render_GET(self, request: SynapseRequest) -> tuple[int, JsonDict] | None:
         await self._auth.get_user_by_req(request)
-        remote_url = parse_string(request, "url", required=True)
+        media_reference = parse_string(request, "token") or parse_string(request, "url")
+        if media_reference is None:
+            raise SynapseError(400, "Missing token")
+        remote_url = self._resolve_media_reference(media_reference)
         output = BytesIO()
         try:
             length, headers, _uri, _code = await self._http_client.get_file(
