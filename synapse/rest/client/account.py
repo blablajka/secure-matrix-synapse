@@ -907,6 +907,7 @@ class AccountStatusRestServlet(RestServlet):
 
     def __init__(self, hs: "HomeServer"):
         super().__init__()
+        self.hs = hs
         self._auth = hs.get_auth()
         self._account_handler = hs.get_account_handler()
 
@@ -916,6 +917,12 @@ class AccountStatusRestServlet(RestServlet):
         user_ids: list[StrictStr]
 
     async def on_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        if self.hs.config.server.local_only_mode:
+            raise SynapseError(
+                403,
+                "Remote account status lookups are disabled in local-only mode",
+                Codes.FORBIDDEN,
+            )
         await self._auth.get_user_by_req(request)
 
         body = parse_and_validate_json_object_from_request(request, self.PostBody)

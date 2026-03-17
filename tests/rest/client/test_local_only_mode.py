@@ -238,7 +238,9 @@ class LocalOnlyModeRemoteRoomBlockTestCase(unittest.HomeserverTestCase):
         self.assertEqual(channel.code, HTTPStatus.FORBIDDEN, channel.text_body)
         self.assertEqual(channel.json_body["errcode"], "M_FORBIDDEN")
 
-    @override_config({"local_only_mode": True})
+    @override_config(
+        {"local_only_mode": True, "experimental_features": {"msc3266_enabled": True}}
+    )
     def test_room_summary_is_forbidden(self) -> None:
         channel = self.make_request(
             "GET",
@@ -313,8 +315,77 @@ class LocalOnlyModeThreepidBlockTestCase(unittest.HomeserverTestCase):
         self.assertEqual(channel.json_body["errcode"], "M_FORBIDDEN")
 
 
+class LocalOnlyModeThreepidInviteBlockTestCase(unittest.HomeserverTestCase):
+    servlets = [
+        synapse.rest.admin.register_servlets,
+        login.register_servlets,
+        room.register_servlets,
+    ]
+
+    def make_homeserver(self, reactor: MemoryReactor, clock: Clock) -> HomeServer:
+        config = self.default_config()
+        config["enable_media_repo"] = False
+        config["experimental_features"] = {"msc3266_enabled": True}
+        return self.setup_test_homeserver(config=config)
+
+    def prepare(self, reactor: MemoryReactor, clock: Clock, hs: HomeServer) -> None:
+        self.user_id = self.register_user("morpheus", "matrix")
+        self.tok = self.login("morpheus", "matrix")
+        self.room_id = self.helper.create_room_as(self.user_id, tok=self.tok)
+
+    @override_config({"local_only_mode": True})
+    def test_threepid_room_invite_is_forbidden(self) -> None:
+        channel = self.make_request(
+            "POST",
+            f"/rooms/{self.room_id}/invite",
+            {
+                "medium": "email",
+                "address": "trinity@example.com",
+                "id_server": "identity.example.com",
+                "id_access_token": "opaque-token",
+            },
+            access_token=self.tok,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.FORBIDDEN, channel.text_body)
+        self.assertEqual(channel.json_body["errcode"], "M_FORBIDDEN")
+
+
+class LocalOnlyModeAccountStatusBlockTestCase(unittest.HomeserverTestCase):
+    servlets = [
+        synapse.rest.admin.register_servlets,
+        login.register_servlets,
+        account.register_servlets,
+    ]
+
+    def make_homeserver(self, reactor: MemoryReactor, clock: Clock) -> HomeServer:
+        config = self.default_config()
+        config["enable_media_repo"] = False
+        config["experimental_features"] = {"msc3720_enabled": True}
+        return self.setup_test_homeserver(config=config)
+
+    def prepare(self, reactor: MemoryReactor, clock: Clock, hs: HomeServer) -> None:
+        self.user_id = self.register_user("oracle", "matrix")
+        self.tok = self.login("oracle", "matrix")
+
+    @override_config(
+        {"local_only_mode": True, "experimental_features": {"msc3720_enabled": True}}
+    )
+    def test_account_status_is_forbidden(self) -> None:
+        channel = self.make_request(
+            "POST",
+            "/_matrix/client/unstable/org.matrix.msc3720/account_status",
+            {"user_ids": ["@neo:red"]},
+            access_token=self.tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.FORBIDDEN, channel.text_body)
+        self.assertEqual(channel.json_body["errcode"], "M_FORBIDDEN")
+
+
 class LocalOnlyModeVersionsTestCase(unittest.HomeserverTestCase):
-    servlets = [versions.register_servlets]
+    servlets = [versions.register_servlets, register.register_servlets]
 
     @override_config({"local_only_mode": True})
     def test_versions_advertises_local_only_features(self) -> None:
@@ -334,13 +405,13 @@ class LocalOnlyModeVersionsTestCase(unittest.HomeserverTestCase):
     def test_register_threepid_request_token_is_forbidden(self) -> None:
         channel = self.make_request(
             "POST",
-            "/register/email/requestToken",
+            "/register/msisdn/requestToken",
             {
                 "client_secret": "hunter2",
-                "email": "tank@example.com",
+                "country": "US",
+                "phone_number": "5551231234",
                 "send_attempt": 1,
             },
-            shorthand=False,
         )
 
         self.assertEqual(channel.code, HTTPStatus.FORBIDDEN, channel.text_body)

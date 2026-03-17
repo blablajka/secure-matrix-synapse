@@ -1292,6 +1292,12 @@ class RoomMembershipRestServlet(TransactionRestServlet):
         if membership_action == "invite" and all(
             key in request_body for key in ("medium", "address")
         ):
+            if self.config.server.local_only_mode:
+                raise SynapseError(
+                    HTTPStatus.FORBIDDEN,
+                    "3PID invites are disabled in local-only mode",
+                    Codes.FORBIDDEN,
+                )
             if not all(key in request_body for key in ("id_server", "id_access_token")):
                 raise SynapseError(
                     HTTPStatus.BAD_REQUEST,
@@ -1725,6 +1731,7 @@ class RoomHierarchyRestServlet(RestServlet):
 
     def __init__(self, hs: "HomeServer"):
         super().__init__()
+        self.hs = hs
         self._auth = hs.get_auth()
         self._room_summary_handler = hs.get_room_summary_handler()
         self.msc4235_enabled = hs.config.experimental.msc4235_enabled
@@ -1780,6 +1787,7 @@ class RoomSummaryRestServlet(ResolveRoomIdMixin, RestServlet):
 
     def __init__(self, hs: "HomeServer"):
         super().__init__(hs)
+        self.hs = hs
         self._auth = hs.get_auth()
         self._room_summary_handler = hs.get_room_summary_handler()
 
