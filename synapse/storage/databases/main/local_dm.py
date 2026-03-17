@@ -32,51 +32,112 @@ class LocalDmStore(SQLBaseStore):
     async def upsert_local_dm_mailbox(
         self,
         user_id: str,
+        device_id: str,
         mailbox_id: str,
         key_bundle: dict[str, Any],
         fallback_key_bundle: dict[str, Any] | None,
+        created_ts: int,
         updated_ts: int,
-    ) -> None:
-        values = {
-            "user_id": user_id,
-            "mailbox_id": mailbox_id,
-            "key_bundle": json_encoder.encode(key_bundle),
-            "fallback_key_bundle": (
-                json_encoder.encode(fallback_key_bundle)
-                if fallback_key_bundle is not None
-                else None
-            ),
-            "updated_ts": updated_ts,
-        }
+        replaces_mailbox_id: str | None,
+        drains_until_ts: int,
+    ) -> int:
+        def _upsert_local_dm_mailbox_txn(txn: LoggingTransaction) -> int:
+            txn.execute(
+                """
+                SELECT COALESCE(MAX(key_version), 0)
+                FROM local_dm_mailboxes
+                WHERE user_id = ? AND device_id = ?
+                """,
+                (user_id, device_id),
+            )
+            current_version = txn.fetchone()[0]
+            key_version = int(current_version) + 1
 
-        await self.db_pool.simple_upsert(
-            table="local_dm_mailboxes",
-            keyvalues={"user_id": user_id},
-            values=values,
-            insertion_values=values,
-            desc="upsert_local_dm_mailbox",
+            if replaces_mailbox_id:
+                txn.execute(
+                    """
+                    UPDATE local_dm_mailboxes
+                    SET state = 'draining',
+                        drains_until_ts = ?,
+                        updated_ts = ?
+                    WHERE user_id = ?
+                      AND device_id = ?
+                      AND mailbox_id = ?
+                    """,
+                    (drains_until_ts, updated_ts, user_id, device_id, replaces_mailbox_id),
+                )
+
+            txn.execute(
+                """
+                UPDATE local_dm_mailboxes
+                SET state = 'inactive',
+                    updated_ts = ?,
+                    drains_until_ts = NULL
+                WHERE user_id = ?
+                  AND device_id = ?
+                  AND state = 'active'
+                  AND mailbox_id <> ?
+                """,
+                (updated_ts, user_id, device_id, mailbox_id),
+            )
+
+            self.db_pool.simple_upsert_txn(
+                txn,
+                table="local_dm_mailboxes",
+                keyvalues={"mailbox_id": mailbox_id},
+                values={
+                    "user_id": user_id,
+                    "device_id": device_id,
+                    "key_bundle": json_encoder.encode(key_bundle),
+                    "fallback_key_bundle": (
+                        json_encoder.encode(fallback_key_bundle)
+                        if fallback_key_bundle is not None
+                        else None
+                    ),
+                    "key_version": key_version,
+                    "state": "active",
+                    "created_ts": created_ts,
+                    "updated_ts": updated_ts,
+                    "drains_until_ts": None,
+                },
+                insertion_values={
+                    "mailbox_id": mailbox_id,
+                    "user_id": user_id,
+                    "device_id": device_id,
+                    "key_bundle": json_encoder.encode(key_bundle),
+                    "fallback_key_bundle": (
+                        json_encoder.encode(fallback_key_bundle)
+                        if fallback_key_bundle is not None
+                        else None
+                    ),
+                    "key_version": key_version,
+                    "state": "active",
+                    "created_ts": created_ts,
+                    "updated_ts": updated_ts,
+                    "drains_until_ts": None,
+                },
+            )
+            return key_version
+
+        return await self.db_pool.runInteraction(
+            "upsert_local_dm_mailbox",
+            _upsert_local_dm_mailbox_txn,
         )
 
-    async def get_local_dm_mailbox(self, user_id: str) -> dict[str, Any] | None:
-        row = await self.db_pool.simple_select_one(
-            table="local_dm_mailboxes",
-            keyvalues={"user_id": user_id},
-            retcols=(
-                "mailbox_id",
-                "key_bundle",
-                "fallback_key_bundle",
-                "updated_ts",
-            ),
-            allow_none=True,
-            desc="get_local_dm_mailbox",
-        )
-        if row is None:
-            return None
-
-        mailbox_id, key_bundle, fallback_key_bundle, updated_ts = row
-
+    def _mailbox_row_to_dict(
+        self,
+        row: tuple[str, str, str, str, str | None, int, str],
+    ) -> dict[str, Any]:
+        (
+            _user_id,
+            _device_id,
+            mailbox_id,
+            key_bundle,
+            fallback_key_bundle,
+            key_version,
+            state,
+        ) = row
         return {
-            "user_id": user_id,
             "mailbox_id": mailbox_id,
             "key_bundle": db_to_json(key_bundle),
             "fallback_key_bundle": (
@@ -84,19 +145,127 @@ class LocalDmStore(SQLBaseStore):
                 if fallback_key_bundle is not None
                 else None
             ),
-            "updated_ts": updated_ts,
+            "key_version": key_version,
+            "state": state,
         }
+
+    async def get_local_dm_mailbox(
+        self,
+        *,
+        user_id: str,
+        device_id: str,
+        now_ts: int,
+    ) -> dict[str, Any] | None:
+        row = await self.db_pool.simple_select_one(
+            table="local_dm_mailboxes",
+            keyvalues={"user_id": user_id, "device_id": device_id, "state": "active"},
+            retcols=(
+                "user_id",
+                "device_id",
+                "mailbox_id",
+                "key_bundle",
+                "fallback_key_bundle",
+                "key_version",
+                "state",
+            ),
+            allow_none=True,
+            desc="get_local_dm_mailbox",
+        )
+        if row is not None:
+            return self._mailbox_row_to_dict(row)
+
+        def _get_draining_mailbox_txn(
+            txn: LoggingTransaction,
+        ) -> tuple[str, str, str, str, str | None, int, str] | None:
+            txn.execute(
+                """
+                SELECT user_id, device_id, mailbox_id, key_bundle, fallback_key_bundle,
+                       key_version, state
+                FROM local_dm_mailboxes
+                WHERE user_id = ?
+                  AND device_id = ?
+                  AND state = 'draining'
+                  AND drains_until_ts > ?
+                ORDER BY updated_ts DESC
+                LIMIT 1
+                """,
+                (user_id, device_id, now_ts),
+            )
+            return txn.fetchone()
+
+        row = await self.db_pool.runInteraction(
+            "get_local_dm_draining_mailbox",
+            _get_draining_mailbox_txn,
+        )
+        return self._mailbox_row_to_dict(row) if row is not None else None
+
+    async def get_local_dm_mailboxes_for_user(
+        self,
+        *,
+        user_id: str,
+        now_ts: int,
+    ) -> list[dict[str, Any]]:
+        def _get_local_dm_mailboxes_for_user_txn(
+            txn: LoggingTransaction,
+        ) -> list[dict[str, Any]]:
+            txn.execute(
+                """
+                SELECT user_id, device_id, mailbox_id, key_bundle, fallback_key_bundle,
+                       key_version, state
+                FROM local_dm_mailboxes
+                WHERE user_id = ?
+                  AND (
+                    state = 'active'
+                    OR (state = 'draining' AND drains_until_ts > ?)
+                  )
+                ORDER BY device_id ASC, key_version DESC
+                """,
+                (user_id, now_ts),
+            )
+            return [self._mailbox_row_to_dict(row) for row in txn]
+
+        return await self.db_pool.runInteraction(
+            "get_local_dm_mailboxes_for_user",
+            _get_local_dm_mailboxes_for_user_txn,
+        )
+
+    async def get_local_dm_mailbox_by_mailbox_id(
+        self,
+        *,
+        recipient_mailbox_id: str,
+        now_ts: int,
+    ) -> dict[str, Any] | None:
+        def _get_local_dm_mailbox_by_mailbox_id_txn(
+            txn: LoggingTransaction,
+        ) -> tuple[str, str, str, str, str | None, int, str] | None:
+            txn.execute(
+                """
+                SELECT user_id, device_id, mailbox_id, key_bundle, fallback_key_bundle,
+                       key_version, state
+                FROM local_dm_mailboxes
+                WHERE mailbox_id = ?
+                  AND (
+                    state = 'active'
+                    OR (state = 'draining' AND drains_until_ts > ?)
+                  )
+                LIMIT 1
+                """,
+                (recipient_mailbox_id, now_ts),
+            )
+            return txn.fetchone()
+
+        row = await self.db_pool.runInteraction(
+            "get_local_dm_mailbox_by_mailbox_id",
+            _get_local_dm_mailbox_by_mailbox_id_txn,
+        )
+        return self._mailbox_row_to_dict(row) if row is not None else None
 
     async def store_local_dm_envelope(
         self,
         *,
-        recipient_user_id: str,
         recipient_mailbox_id: str,
-        conversation_token: str,
         envelope_ciphertext: str,
-        content_type: str,
-        padded_length: int,
-        server_received_ts: int,
+        padded_size_bucket: int,
         available_after_ts: int,
         expires_at_ts: int | None,
     ) -> int:
@@ -107,13 +276,9 @@ class LocalDmStore(SQLBaseStore):
                 table="local_dm_envelopes",
                 values={
                     "stream_id": stream_id,
-                    "recipient_user_id": recipient_user_id,
                     "recipient_mailbox_id": recipient_mailbox_id,
-                    "conversation_token": conversation_token,
                     "envelope_ciphertext": envelope_ciphertext,
-                    "content_type": content_type,
-                    "padded_length": padded_length,
-                    "server_received_ts": server_received_ts,
+                    "padded_size_bucket": padded_size_bucket,
                     "available_after_ts": available_after_ts,
                     "expires_at_ts": expires_at_ts,
                 },
@@ -128,7 +293,8 @@ class LocalDmStore(SQLBaseStore):
     async def get_local_dm_envelopes(
         self,
         *,
-        recipient_user_id: str,
+        user_id: str,
+        device_id: str,
         from_stream_id: int,
         limit: int,
         now_ts: int,
@@ -137,21 +303,28 @@ class LocalDmStore(SQLBaseStore):
             txn: LoggingTransaction,
         ) -> list[dict[str, Any]]:
             sql = """
-                SELECT stream_id, recipient_mailbox_id, conversation_token,
-                       envelope_ciphertext, content_type, padded_length,
-                       server_received_ts, available_after_ts, expires_at_ts
+                SELECT e.stream_id, e.envelope_ciphertext, e.padded_size_bucket
                 FROM local_dm_envelopes
-                WHERE recipient_user_id = ?
-                  AND stream_id > ?
-                  AND available_after_ts <= ?
-                  AND (expires_at_ts IS NULL OR expires_at_ts > ?)
-                ORDER BY stream_id ASC
+                INNER JOIN local_dm_mailboxes AS m
+                    ON m.mailbox_id = e.recipient_mailbox_id
+                WHERE m.user_id = ?
+                  AND m.device_id = ?
+                  AND (
+                    m.state = 'active'
+                    OR (m.state = 'draining' AND m.drains_until_ts > ?)
+                  )
+                  AND e.stream_id > ?
+                  AND e.available_after_ts <= ?
+                  AND (e.expires_at_ts IS NULL OR e.expires_at_ts > ?)
+                ORDER BY e.stream_id ASC
                 LIMIT ?
             """
             txn.execute(
                 sql,
                 (
-                    recipient_user_id,
+                    user_id,
+                    device_id,
+                    now_ts,
                     from_stream_id,
                     now_ts,
                     now_ts,
@@ -160,27 +333,11 @@ class LocalDmStore(SQLBaseStore):
             )
             return [
                 {
-                    "stream_id": stream_id,
-                    "recipient_mailbox_id": recipient_mailbox_id,
-                    "conversation_token": conversation_token,
+                    "cursor": stream_id,
                     "envelope_ciphertext": envelope_ciphertext,
-                    "content_type": content_type,
-                    "padded_length": padded_length,
-                    "server_received_ts": server_received_ts,
-                    "available_after_ts": available_after_ts,
-                    "expires_at_ts": expires_at_ts,
+                    "padded_size_bucket": padded_size_bucket,
                 }
-                for (
-                    stream_id,
-                    recipient_mailbox_id,
-                    conversation_token,
-                    envelope_ciphertext,
-                    content_type,
-                    padded_length,
-                    server_received_ts,
-                    available_after_ts,
-                    expires_at_ts,
-                ) in txn
+                for (stream_id, envelope_ciphertext, padded_size_bucket) in txn
             ]
 
         return await self.db_pool.runInteraction(
@@ -191,7 +348,9 @@ class LocalDmStore(SQLBaseStore):
     async def delete_local_dm_envelopes(
         self,
         *,
-        recipient_user_id: str,
+        user_id: str,
+        device_id: str,
+        now_ts: int,
         stream_ids: list[int],
     ) -> int:
         if not stream_ids:
@@ -205,10 +364,19 @@ class LocalDmStore(SQLBaseStore):
             )
             sql = f"""
                 DELETE FROM local_dm_envelopes
-                WHERE recipient_user_id = ?
-                  AND {clause}
+                WHERE {clause}
+                  AND recipient_mailbox_id IN (
+                    SELECT mailbox_id
+                    FROM local_dm_mailboxes
+                    WHERE user_id = ?
+                      AND device_id = ?
+                      AND (
+                        state = 'active'
+                        OR (state = 'draining' AND drains_until_ts > ?)
+                      )
+                  )
             """
-            txn.execute(sql, [recipient_user_id, *args])
+            txn.execute(sql, [*args, user_id, device_id, now_ts])
             return txn.rowcount
 
         return await self.db_pool.runInteraction(

@@ -134,13 +134,6 @@ class _TenorBaseResource(DirectServeJsonResource):
             raise SynapseError(400, "Only Tenor media URLs are supported")
         return remote_url
 
-    def _resolve_media_reference(self, media_reference: str) -> str:
-        if "://" in media_reference:
-            if not self._is_allowed_media_url(media_reference):
-                raise SynapseError(400, "Only Tenor media URLs are supported")
-            return media_reference
-        return self._decode_media_token(media_reference)
-
     def _serialize_items(self, payload: dict[str, Any], kind: str) -> list[JsonDict]:
         results = payload.get("results", [])
         items: list[JsonDict] = []
@@ -216,14 +209,14 @@ class TenorImportResource(_TenorBaseResource):
         requester = await self._auth.get_user_by_req(request)
         body = parse_json_object_from_request(request)
 
-        media_reference = body.get("media_token") or body.get("media_url")
+        media_reference = body.get("media_token")
         title = body.get("title") or "tenor"
         if not isinstance(media_reference, str) or not media_reference:
-            raise SynapseError(400, "media_url must be a non-empty string")
+            raise SynapseError(400, "media_token must be a non-empty string")
         if not isinstance(title, str):
             raise SynapseError(400, "title must be a string")
 
-        media_url = self._resolve_media_reference(media_reference)
+        media_url = self._decode_media_token(media_reference)
         output = BytesIO()
         length, headers, _uri, _code = await self._http_client.get_file(
             media_url,
@@ -261,10 +254,10 @@ class TenorProxyResource(_TenorBaseResource):
 
     async def _async_render_GET(self, request: SynapseRequest) -> tuple[int, JsonDict] | None:
         await self._auth.get_user_by_req(request)
-        media_reference = parse_string(request, "token") or parse_string(request, "url")
+        media_reference = parse_string(request, "token")
         if media_reference is None:
             raise SynapseError(400, "Missing token")
-        remote_url = self._resolve_media_reference(media_reference)
+        remote_url = self._decode_media_token(media_reference)
         output = BytesIO()
         try:
             length, headers, _uri, _code = await self._http_client.get_file(

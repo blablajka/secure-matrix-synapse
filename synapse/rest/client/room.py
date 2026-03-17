@@ -1733,6 +1733,12 @@ class RoomHierarchyRestServlet(RestServlet):
         self, request: SynapseRequest, room_id: str
     ) -> tuple[int, JsonDict]:
         requester = await self._auth.get_user_by_req(request, allow_guest=True)
+        if self.hs.config.server.local_only_mode:
+            raise SynapseError(
+                403,
+                "Room hierarchy lookups are disabled in local-only mode",
+                Codes.FORBIDDEN,
+            )
 
         max_depth = parse_integer(request, "max_depth")
         limit = parse_integer(request, "limit")
@@ -1780,6 +1786,13 @@ class RoomSummaryRestServlet(ResolveRoomIdMixin, RestServlet):
     async def on_GET(
         self, request: SynapseRequest, room_identifier: str
     ) -> tuple[int, JsonDict]:
+        if self.hs.config.server.local_only_mode:
+            raise SynapseError(
+                403,
+                "Room summary lookups are disabled in local-only mode",
+                Codes.FORBIDDEN,
+            )
+
         try:
             requester = await self._auth.get_user_by_req(request, allow_guest=True)
             requester_user_id: str | None = requester.user.to_string()

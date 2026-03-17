@@ -55,7 +55,7 @@ class LocalDmResourceTests(unittest.HomeserverTestCase):
 
     def test_mailbox_set_and_lookup(self) -> None:
         channel = self.make_request(
-            "POST",
+            "PUT",
             "/_synapse/client/localdm/mailbox",
             {
                 "mailbox_id": "mailbox-alice",
@@ -67,6 +67,23 @@ class LocalDmResourceTests(unittest.HomeserverTestCase):
         )
 
         self.assertEqual(channel.code, HTTPStatus.OK, channel.text_body)
+        self.assertEqual(channel.json_body["mailbox_id"], "mailbox-alice")
+        self.assertEqual(channel.json_body["state"], "active")
+        self.assertEqual(channel.json_body["key_version"], 1)
+
+        current_mailbox_channel = self.make_request(
+            "GET",
+            "/_synapse/client/localdm/mailbox",
+            access_token=self.alice_tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(
+            current_mailbox_channel.code,
+            HTTPStatus.OK,
+            current_mailbox_channel.text_body,
+        )
+        self.assertEqual(current_mailbox_channel.json_body["mailbox_id"], "mailbox-alice")
 
         channel = self.make_request(
             "GET",
@@ -76,15 +93,19 @@ class LocalDmResourceTests(unittest.HomeserverTestCase):
         )
 
         self.assertEqual(channel.code, HTTPStatus.OK, channel.text_body)
-        self.assertEqual(channel.json_body["mailbox_id"], "mailbox-alice")
-        self.assertEqual(channel.json_body["key_bundle"], {"curve25519": "alice-key"})
+        self.assertEqual(len(channel.json_body["mailboxes"]), 1)
+        self.assertEqual(channel.json_body["mailboxes"][0]["mailbox_id"], "mailbox-alice")
         self.assertEqual(
-            channel.json_body["fallback_key_bundle"], {"curve25519": "alice-fallback"}
+            channel.json_body["mailboxes"][0]["key_bundle"], {"curve25519": "alice-key"}
+        )
+        self.assertEqual(
+            channel.json_body["mailboxes"][0]["fallback_key_bundle"],
+            {"curve25519": "alice-fallback"},
         )
 
     def test_send_sync_ack_roundtrip(self) -> None:
         self.make_request(
-            "POST",
+            "PUT",
             "/_synapse/client/localdm/mailbox",
             {
                 "mailbox_id": "mailbox-bob",
@@ -98,45 +119,35 @@ class LocalDmResourceTests(unittest.HomeserverTestCase):
             "POST",
             "/_synapse/client/localdm/send",
             {
-                "recipient_user_id": self.bob,
-                "conversation_token": "dm-1",
+                "recipient_mailbox_id": "mailbox-bob",
                 "envelope_ciphertext": "opaque-envelope",
-                "content_type": "application/octet-stream",
-                "padded_length": 32,
-                "is_noise": False,
+                "padded_size_bucket": 32,
             },
             access_token=self.alice_tok,
             shorthand=False,
         )
 
         self.assertEqual(send_channel.code, HTTPStatus.OK, send_channel.text_body)
-        stream_id = send_channel.json_body["stream_id"]
-        queued_at = send_channel.json_body["queued_at"]
+        stream_id = send_channel.json_body["cursor"]
+        sent_at = self.hs.get_clock().time_msec()
 
         row = self.get_success(
             self.hs.get_datastores().main.db_pool.simple_select_one(
                 table="local_dm_envelopes",
                 keyvalues={"stream_id": stream_id},
                 retcols=(
-                    "recipient_user_id",
                     "recipient_mailbox_id",
                     "available_after_ts",
-                    "conversation_token",
+                    "padded_size_bucket",
                 ),
                 desc="get_local_dm_envelope_for_test",
             )
         )
-        (
-            recipient_user_id,
-            recipient_mailbox_id,
-            available_after_ts,
-            conversation_token,
-        ) = row
-        self.assertEqual(recipient_user_id, self.bob)
+        recipient_mailbox_id, available_after_ts, padded_size_bucket = row
         self.assertEqual(recipient_mailbox_id, "mailbox-bob")
-        self.assertEqual(conversation_token, "dm-1")
-        self.assertLessEqual(available_after_ts - queued_at, 150)
-        self.assertGreaterEqual(available_after_ts - queued_at, 0)
+        self.assertEqual(padded_size_bucket, 32)
+        self.assertLessEqual(available_after_ts - sent_at, 150)
+        self.assertGreaterEqual(available_after_ts - sent_at, 0)
 
         self.reactor.advance(1)
 
@@ -153,18 +164,23 @@ class LocalDmResourceTests(unittest.HomeserverTestCase):
             sync_channel.json_body["envelopes"][0]["envelope_ciphertext"],
             "opaque-envelope",
         )
-        self.assertNotIn("is_noise", sync_channel.json_body["envelopes"][0])
+        self.assertEqual(sync_channel.json_body["envelopes"][0]["cursor"], stream_id)
+        self.assertEqual(
+            sync_channel.json_body["envelopes"][0]["padded_size_bucket"], 32
+        )
+        self.assertNotIn("recipient_mailbox_id", sync_channel.json_body["envelopes"][0])
+        self.assertNotIn("conversation_token", sync_channel.json_body["envelopes"][0])
 
         ack_channel = self.make_request(
             "POST",
             "/_synapse/client/localdm/ack",
-            {"stream_ids": [stream_id]},
+            {"cursors": [stream_id]},
             access_token=self.bob_tok,
             shorthand=False,
         )
 
         self.assertEqual(ack_channel.code, HTTPStatus.OK, ack_channel.text_body)
-        self.assertEqual(ack_channel.json_body, {"deleted": 1})
+        self.assertEqual(ack_channel.json_body, {"deleted_count": 1})
 
         sync_channel = self.make_request(
             "GET",
@@ -180,16 +196,14 @@ class LocalDmResourceTests(unittest.HomeserverTestCase):
             "POST",
             "/_synapse/client/localdm/send",
             {
-                "recipient_user_id": "@remote:elsewhere.example",
-                "conversation_token": "dm-remote",
+                "recipient_mailbox_id": "mailbox-remote",
                 "envelope_ciphertext": "opaque-envelope",
             },
             access_token=self.alice_tok,
             shorthand=False,
         )
 
-        self.assertEqual(channel.code, HTTPStatus.BAD_REQUEST)
-        self.assertEqual(channel.json_body["errcode"], "M_UNKNOWN")
+        self.assertEqual(channel.code, HTTPStatus.NOT_FOUND)
 
     def test_local_dm_schema_does_not_store_noise_marker(self) -> None:
         def get_columns(txn: object) -> list[str]:
@@ -204,10 +218,14 @@ class LocalDmResourceTests(unittest.HomeserverTestCase):
         )
 
         self.assertNotIn("is_noise", columns)
+        self.assertNotIn("recipient_user_id", columns)
+        self.assertNotIn("conversation_token", columns)
+        self.assertNotIn("content_type", columns)
+        self.assertIn("padded_size_bucket", columns)
 
     def test_expired_envelope_is_not_returned(self) -> None:
         self.make_request(
-            "POST",
+            "PUT",
             "/_synapse/client/localdm/mailbox",
             {
                 "mailbox_id": "mailbox-bob",
@@ -221,8 +239,7 @@ class LocalDmResourceTests(unittest.HomeserverTestCase):
             "POST",
             "/_synapse/client/localdm/send",
             {
-                "recipient_user_id": self.bob,
-                "conversation_token": "dm-expiring",
+                "recipient_mailbox_id": "mailbox-bob",
                 "envelope_ciphertext": "opaque-envelope",
                 "expires_in_ms": 1,
             },
@@ -359,7 +376,7 @@ class LocalTenorResourceTests(unittest.HomeserverTestCase):
             "POST",
             "/_synapse/client/localmedia/tenor/import",
             {
-                "media_url": "https://media.tenor.com/full.gif",
+                "media_token": self._signed_media_token("https://media.tenor.com/full.gif"),
                 "title": "hello.gif",
             },
             access_token=self.tok,
@@ -420,7 +437,7 @@ class LocalTenorResourceTests(unittest.HomeserverTestCase):
             "POST",
             "/_synapse/client/localmedia/tenor/import",
             {
-                "media_url": media_reference,
+                "media_token": media_reference,
                 "title": "hello.gif",
             },
             access_token=self.tok,
@@ -438,7 +455,7 @@ class LocalTenorResourceTests(unittest.HomeserverTestCase):
             "POST",
             "/_synapse/client/localmedia/tenor/import",
             {
-                "media_url": "https://example.com/not-tenor.gif",
+                "media_token": "https://example.com/not-tenor.gif",
                 "title": "hello.gif",
             },
             access_token=self.tok,
@@ -466,7 +483,9 @@ class LocalTenorResourceTests(unittest.HomeserverTestCase):
         channel = self.make_request(
             "GET",
             "/_synapse/client/localmedia/tenor/proxy?"
-            + urlencode({"url": "https://media.tenor.com/preview.webp"}),
+            + urlencode(
+                {"token": self._signed_media_token("https://media.tenor.com/preview.webp")}
+            ),
             access_token=self.tok,
             shorthand=False,
         )
@@ -482,7 +501,7 @@ class LocalTenorResourceTests(unittest.HomeserverTestCase):
         channel = self.make_request(
             "GET",
             "/_synapse/client/localmedia/tenor/proxy?"
-            + urlencode({"url": "https://example.com/preview.webp"}),
+            + urlencode({"token": "https://example.com/preview.webp"}),
             access_token=self.tok,
             shorthand=False,
         )
@@ -498,3 +517,9 @@ class LocalTenorResourceTests(unittest.HomeserverTestCase):
         )
 
         self.assertEqual(channel.code, HTTPStatus.BAD_REQUEST, channel.text_body)
+
+    def _signed_media_token(self, media_url: str) -> str:
+        resource = build_synapse_client_resource_tree(self.hs)[
+            "/_synapse/client/localmedia/tenor/search"
+        ]
+        return resource._encode_media_token(media_url)

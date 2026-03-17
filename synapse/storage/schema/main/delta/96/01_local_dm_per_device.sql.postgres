@@ -1,0 +1,81 @@
+CREATE TABLE local_dm_mailboxes_new (
+    user_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    mailbox_id TEXT NOT NULL UNIQUE,
+    key_bundle TEXT NOT NULL,
+    fallback_key_bundle TEXT,
+    key_version BIGINT NOT NULL,
+    state TEXT NOT NULL,
+    created_ts BIGINT NOT NULL,
+    updated_ts BIGINT NOT NULL,
+    drains_until_ts BIGINT,
+    PRIMARY KEY (user_id, device_id, mailbox_id)
+);
+
+INSERT INTO local_dm_mailboxes_new (
+    user_id,
+    device_id,
+    mailbox_id,
+    key_bundle,
+    fallback_key_bundle,
+    key_version,
+    state,
+    created_ts,
+    updated_ts,
+    drains_until_ts
+)
+SELECT
+    user_id,
+    '__legacy__',
+    mailbox_id,
+    key_bundle,
+    fallback_key_bundle,
+    1,
+    'active',
+    updated_ts,
+    updated_ts,
+    NULL
+FROM local_dm_mailboxes;
+
+DROP TABLE local_dm_mailboxes;
+
+ALTER TABLE local_dm_mailboxes_new RENAME TO local_dm_mailboxes;
+
+CREATE INDEX local_dm_mailboxes_user_device_state_idx
+    ON local_dm_mailboxes(user_id, device_id, state, updated_ts);
+
+CREATE TABLE local_dm_envelopes_new (
+    stream_id BIGINT PRIMARY KEY,
+    recipient_mailbox_id TEXT NOT NULL,
+    envelope_ciphertext TEXT NOT NULL,
+    padded_size_bucket BIGINT NOT NULL,
+    available_after_ts BIGINT NOT NULL,
+    expires_at_ts BIGINT
+);
+
+INSERT INTO local_dm_envelopes_new (
+    stream_id,
+    recipient_mailbox_id,
+    envelope_ciphertext,
+    padded_size_bucket,
+    available_after_ts,
+    expires_at_ts
+)
+SELECT
+    stream_id,
+    recipient_mailbox_id,
+    envelope_ciphertext,
+    padded_length,
+    available_after_ts,
+    expires_at_ts
+FROM local_dm_envelopes;
+
+DROP TABLE local_dm_envelopes;
+
+ALTER TABLE local_dm_envelopes_new RENAME TO local_dm_envelopes;
+
+CREATE INDEX local_dm_envelopes_mailbox_stream_idx
+    ON local_dm_envelopes(recipient_mailbox_id, stream_id);
+
+CREATE INDEX local_dm_envelopes_mailbox_available_idx
+    ON local_dm_envelopes(recipient_mailbox_id, available_after_ts, stream_id);

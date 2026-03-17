@@ -77,6 +77,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _ensure_local_only_threepid_allowed(hs: "HomeServer") -> None:
+    if hs.config.server.local_only_mode:
+        raise SynapseError(
+            403,
+            "3PID registration flows are disabled in local-only mode",
+            Codes.FORBIDDEN,
+        )
+
+
 class EmailRegisterRequestTokenRestServlet(RestServlet):
     PATTERNS = client_patterns("/register/email/requestToken$")
 
@@ -102,6 +111,7 @@ class EmailRegisterRequestTokenRestServlet(RestServlet):
             )
 
     async def on_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        _ensure_local_only_threepid_allowed(self.hs)
         if not self.hs.config.email.can_verify_email:
             logger.warning(
                 "Email registration has been disabled due to lack of email config"
@@ -187,6 +197,7 @@ class MsisdnRegisterRequestTokenRestServlet(RestServlet):
         self.identity_handler = hs.get_identity_handler()
 
     async def on_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        _ensure_local_only_threepid_allowed(self.hs)
         body = parse_json_object_from_request(request)
 
         assert_params_in_dict(

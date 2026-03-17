@@ -208,6 +208,13 @@ class VersionsRestServlet(RestServlet):
                     "org.matrix.msc4354": self.config.experimental.msc4354_enabled,
                     # MSC4380: Invite blocking
                     "org.matrix.msc4380.stable": True,
+                    # Fork-specific local-only mode marker so clients can disable
+                    # metadata-leaking UX such as typing indicators.
+                    "io.element.local_only_mode": self.config.server.local_only_mode,
+                    # Fork-specific local-only DM transport.
+                    "io.element.localdm": True,
+                    # Fork-specific token-only Tenor contract.
+                    "io.element.localmedia.tenor_tokens_only": True,
                 },
             },
         )

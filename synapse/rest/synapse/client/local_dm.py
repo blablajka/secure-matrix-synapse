@@ -24,30 +24,43 @@ class LocalDmMailboxResource(DirectServeJsonResource):
 
     async def _async_render_GET(self, request: SynapseRequest) -> tuple[int, JsonDict]:
         requester = await self._auth.get_user_by_req(request)
-        mailbox = await self._local_dm_handler.get_mailbox(requester.user.to_string())
+        mailbox = await self._local_dm_handler.get_mailbox(
+            user_id=requester.user.to_string(),
+            device_id=requester.device_id,
+        )
         return 200, mailbox
 
-    async def _async_render_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+    async def _upsert_mailbox(self, request: SynapseRequest) -> tuple[int, JsonDict]:
         requester = await self._auth.get_user_by_req(request)
         body = parse_json_object_from_request(request)
 
         mailbox_id = body.get("mailbox_id")
         key_bundle = body.get("key_bundle")
         fallback_key_bundle = body.get("fallback_key_bundle")
+        replaces_mailbox_id = body.get("replaces_mailbox_id")
         if not isinstance(mailbox_id, str) or not mailbox_id:
             raise SynapseError(400, "mailbox_id must be a non-empty string")
         if not isinstance(key_bundle, dict):
             raise SynapseError(400, "key_bundle must be an object")
+        if replaces_mailbox_id is not None and not isinstance(replaces_mailbox_id, str):
+            raise SynapseError(400, "replaces_mailbox_id must be a string")
 
-        await self._local_dm_handler.set_mailbox(
+        return 200, await self._local_dm_handler.set_mailbox(
             user_id=requester.user.to_string(),
+            device_id=requester.device_id,
             mailbox_id=mailbox_id,
             key_bundle=key_bundle,
             fallback_key_bundle=(
                 fallback_key_bundle if isinstance(fallback_key_bundle, dict) else None
             ),
+            replaces_mailbox_id=replaces_mailbox_id,
         )
-        return 200, {"mailbox_id": mailbox_id}
+
+    async def _async_render_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        return await self._upsert_mailbox(request)
+
+    async def _async_render_PUT(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        return await self._upsert_mailbox(request)
 
 
 class LocalDmMailboxLookupResource(DirectServeJsonResource):
@@ -61,8 +74,8 @@ class LocalDmMailboxLookupResource(DirectServeJsonResource):
     async def _async_render_GET(self, request: SynapseRequest) -> tuple[int, JsonDict]:
         await self._auth.get_user_by_req(request)
         user_id = parse_string(request, "user_id", required=True)
-        mailbox = await self._local_dm_handler.get_mailbox(user_id)
-        return 200, mailbox
+        mailboxes = await self._local_dm_handler.lookup_mailboxes(user_id)
+        return 200, {"mailboxes": mailboxes}
 
 
 class LocalDmSendResource(DirectServeJsonResource):
@@ -77,33 +90,24 @@ class LocalDmSendResource(DirectServeJsonResource):
         requester = await self._auth.get_user_by_req(request)
         body = parse_json_object_from_request(request)
 
-        recipient_user_id = body.get("recipient_user_id")
-        conversation_token = body.get("conversation_token")
+        recipient_mailbox_id = body.get("recipient_mailbox_id")
         envelope_ciphertext = body.get("envelope_ciphertext")
-        content_type = body.get("content_type", "application/octet-stream")
-        padded_length = body.get("padded_length")
+        padded_size_bucket = body.get("padded_size_bucket")
         expires_in_ms = body.get("expires_in_ms")
 
-        if not isinstance(recipient_user_id, str) or not recipient_user_id:
-            raise SynapseError(400, "recipient_user_id must be a non-empty string")
-        if not isinstance(conversation_token, str) or not conversation_token:
-            raise SynapseError(400, "conversation_token must be a non-empty string")
+        if not isinstance(recipient_mailbox_id, str) or not recipient_mailbox_id:
+            raise SynapseError(400, "recipient_mailbox_id must be a non-empty string")
         if not isinstance(envelope_ciphertext, str) or not envelope_ciphertext:
             raise SynapseError(400, "envelope_ciphertext must be a non-empty string")
-        if not isinstance(content_type, str):
-            raise SynapseError(400, "content_type must be a string")
-        if padded_length is not None and not isinstance(padded_length, int):
-            raise SynapseError(400, "padded_length must be an integer")
+        if padded_size_bucket is not None and not isinstance(padded_size_bucket, int):
+            raise SynapseError(400, "padded_size_bucket must be an integer")
         if expires_in_ms is not None and not isinstance(expires_in_ms, int):
             raise SynapseError(400, "expires_in_ms must be an integer")
 
         result = await self._local_dm_handler.send_sealed_message(
-            sender_user_id=requester.user.to_string(),
-            recipient_user_id=recipient_user_id,
-            conversation_token=conversation_token,
+            recipient_mailbox_id=recipient_mailbox_id,
             envelope_ciphertext=envelope_ciphertext,
-            content_type=content_type,
-            padded_length=padded_length,
+            padded_size_bucket=padded_size_bucket,
             expires_in_ms=expires_in_ms,
         )
         return 200, result
@@ -119,11 +123,12 @@ class LocalDmSyncResource(DirectServeJsonResource):
 
     async def _async_render_GET(self, request: SynapseRequest) -> tuple[int, JsonDict]:
         requester = await self._auth.get_user_by_req(request)
-        from_stream_id = parse_integer(request, "from", default=0)
+        from_cursor = parse_integer(request, "from", default=0)
         limit = parse_integer(request, "limit", default=100)
         return 200, await self._local_dm_handler.sync(
             user_id=requester.user.to_string(),
-            from_stream_id=from_stream_id,
+            device_id=requester.device_id,
+            from_stream_id=from_cursor,
             limit=min(limit, 500),
         )
 
@@ -139,14 +144,13 @@ class LocalDmAckResource(DirectServeJsonResource):
     async def _async_render_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
         requester = await self._auth.get_user_by_req(request)
         body = parse_json_object_from_request(request)
-        stream_ids = body.get("stream_ids")
-        if not isinstance(stream_ids, list) or not all(
-            isinstance(stream_id, int) for stream_id in stream_ids
-        ):
-            raise SynapseError(400, "stream_ids must be a list of integers")
+        cursors = body.get("cursors", body.get("stream_ids"))
+        if not isinstance(cursors, list) or not all(isinstance(cursor, int) for cursor in cursors):
+            raise SynapseError(400, "cursors must be a list of integers")
 
         deleted = await self._local_dm_handler.acknowledge(
             user_id=requester.user.to_string(),
-            stream_ids=stream_ids,
+            device_id=requester.device_id,
+            stream_ids=cursors,
         )
-        return 200, {"deleted": deleted}
+        return 200, {"deleted_count": deleted}

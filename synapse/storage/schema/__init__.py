@@ -19,7 +19,7 @@
 #
 #
 
-SCHEMA_VERSION = 95  # remember to update the list below when updating
+SCHEMA_VERSION = 96  # remember to update the list below when updating
 """Represents the expectations made by the codebase about the database schema
 
 This should be incremented whenever the codebase changes its requirements on the
@@ -177,6 +177,10 @@ Changes in SCHEMA_VERSION = 94
 
 Changes in SCHEMA_VERSION = 95
     - Remove plaintext `is_noise` storage from local-only Sealed Letter envelopes.
+
+Changes in SCHEMA_VERSION = 96
+    - Migrate local-only Sealed Letter mailboxes to per-device state and trim
+      envelope metadata to mailbox-routed opaque payloads only.
 """
 
 

@@ -10,7 +10,18 @@ from twisted.internet.testing import MemoryReactor
 import synapse.rest.admin
 from synapse.api.constants import EduTypes, ReceiptTypes
 from synapse.handlers.presence import PresenceHandler
-from synapse.rest.client import login, presence, pusher, receipts, room, sync
+from synapse.rest.client import (
+    account,
+    login,
+    presence,
+    pusher,
+    receipts,
+    register,
+    room,
+    sync,
+    thirdparty,
+    versions,
+)
 from synapse.server import HomeServer
 from synapse.types import JsonDict, UserID
 from synapse.util.clock import Clock
@@ -213,4 +224,124 @@ class LocalOnlyModeRemoteRoomBlockTestCase(unittest.HomeserverTestCase):
         )
 
         self.assertEqual(channel.code, HTTPStatus.FORBIDDEN)
+        self.assertEqual(channel.json_body["errcode"], "M_FORBIDDEN")
+
+    @override_config({"local_only_mode": True})
+    def test_room_hierarchy_is_forbidden(self) -> None:
+        channel = self.make_request(
+            "GET",
+            f"/_matrix/client/v1/rooms/{self.room_id if hasattr(self, 'room_id') else '!missing:red'}/hierarchy",
+            access_token=self.tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.FORBIDDEN, channel.text_body)
+        self.assertEqual(channel.json_body["errcode"], "M_FORBIDDEN")
+
+    @override_config({"local_only_mode": True})
+    def test_room_summary_is_forbidden(self) -> None:
+        channel = self.make_request(
+            "GET",
+            "/_matrix/client/unstable/im.nheko.summary/summary/%23remote-room%3Aremote.example",
+            access_token=self.tok,
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.FORBIDDEN, channel.text_body)
+        self.assertEqual(channel.json_body["errcode"], "M_FORBIDDEN")
+
+
+class LocalOnlyModeThirdPartyBlockTestCase(unittest.HomeserverTestCase):
+    servlets = [
+        synapse.rest.admin.register_servlets,
+        login.register_servlets,
+        thirdparty.register_servlets,
+    ]
+
+    def make_homeserver(self, reactor: MemoryReactor, clock: Clock) -> HomeServer:
+        config = self.default_config()
+        config["enable_media_repo"] = False
+        return self.setup_test_homeserver(config=config)
+
+    def prepare(self, reactor: MemoryReactor, clock: Clock, hs: HomeServer) -> None:
+        self.user_id = self.register_user("switch", "operator")
+        self.tok = self.login("switch", "operator")
+
+    @override_config({"local_only_mode": True})
+    def test_thirdparty_protocols_are_forbidden(self) -> None:
+        channel = self.make_request(
+            "GET",
+            "/thirdparty/protocols",
+            access_token=self.tok,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.FORBIDDEN, channel.text_body)
+        self.assertEqual(channel.json_body["errcode"], "M_FORBIDDEN")
+
+
+class LocalOnlyModeThreepidBlockTestCase(unittest.HomeserverTestCase):
+    servlets = [
+        synapse.rest.admin.register_servlets,
+        login.register_servlets,
+        account.register_servlets,
+        register.register_servlets,
+    ]
+
+    def make_homeserver(self, reactor: MemoryReactor, clock: Clock) -> HomeServer:
+        config = self.default_config()
+        config["enable_media_repo"] = False
+        return self.setup_test_homeserver(config=config)
+
+    def prepare(self, reactor: MemoryReactor, clock: Clock, hs: HomeServer) -> None:
+        self.user_id = self.register_user("tank", "matrix")
+        self.tok = self.login("tank", "matrix")
+
+    @override_config({"local_only_mode": True})
+    def test_account_threepid_request_token_is_forbidden(self) -> None:
+        channel = self.make_request(
+            "POST",
+            "/account/3pid/email/requestToken",
+            {
+                "client_secret": "hunter2",
+                "email": "tank@example.com",
+                "send_attempt": 1,
+            },
+            access_token=self.tok,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.FORBIDDEN, channel.text_body)
+        self.assertEqual(channel.json_body["errcode"], "M_FORBIDDEN")
+
+
+class LocalOnlyModeVersionsTestCase(unittest.HomeserverTestCase):
+    servlets = [versions.register_servlets]
+
+    @override_config({"local_only_mode": True})
+    def test_versions_advertises_local_only_features(self) -> None:
+        channel = self.make_request(
+            "GET",
+            "/_matrix/client/versions",
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.OK, channel.text_body)
+        unstable = channel.json_body["unstable_features"]
+        self.assertTrue(unstable["io.element.local_only_mode"])
+        self.assertTrue(unstable["io.element.localdm"])
+        self.assertTrue(unstable["io.element.localmedia.tenor_tokens_only"])
+
+    @override_config({"local_only_mode": True})
+    def test_register_threepid_request_token_is_forbidden(self) -> None:
+        channel = self.make_request(
+            "POST",
+            "/register/email/requestToken",
+            {
+                "client_secret": "hunter2",
+                "email": "tank@example.com",
+                "send_attempt": 1,
+            },
+            shorthand=False,
+        )
+
+        self.assertEqual(channel.code, HTTPStatus.FORBIDDEN, channel.text_body)
         self.assertEqual(channel.json_body["errcode"], "M_FORBIDDEN")

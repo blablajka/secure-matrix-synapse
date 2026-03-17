@@ -72,6 +72,15 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _ensure_local_only_threepid_allowed(hs: "HomeServer") -> None:
+    if hs.config.server.local_only_mode:
+        raise SynapseError(
+            403,
+            "3PID and identity-server flows are disabled in local-only mode",
+            Codes.FORBIDDEN,
+        )
+
+
 class EmailPasswordRequestTokenRestServlet(RestServlet):
     PATTERNS = client_patterns("/account/password/email/requestToken$")
 
@@ -172,6 +181,7 @@ class PasswordRestServlet(RestServlet):
 
     @interactive_auth_handler
     async def on_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        _ensure_local_only_threepid_allowed(self.hs)
         body = parse_and_validate_json_object_from_request(request, self.PostBody)
 
         # we do basic sanity checks here because the auth layer will store these
@@ -344,6 +354,7 @@ class EmailThreepidRequestTokenRestServlet(RestServlet):
             )
 
     async def on_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        _ensure_local_only_threepid_allowed(self.hs)
         if not self.hs.config.registration.enable_3pid_changes:
             raise SynapseError(
                 400, "3PID changes are disabled on this server", Codes.FORBIDDEN
@@ -423,6 +434,7 @@ class MsisdnThreepidRequestTokenRestServlet(RestServlet):
         self.identity_handler = hs.get_identity_handler()
 
     async def on_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        _ensure_local_only_threepid_allowed(self.hs)
         body = parse_and_validate_json_object_from_request(
             request, MsisdnRequestTokenBody
         )
@@ -608,6 +620,7 @@ class ThreepidRestServlet(RestServlet):
         self.datastore = self.hs.get_datastores().main
 
     async def on_GET(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        _ensure_local_only_threepid_allowed(self.hs)
         requester = await self.auth.get_user_by_req(request)
 
         threepids = await self.datastore.user_get_threepids(requester.user.to_string())
@@ -619,6 +632,7 @@ class ThreepidRestServlet(RestServlet):
     # ThreePidBindRestServelet.PostBody with an `alias_generator` to handle
     # `threePidCreds` versus `three_pid_creds`.
     async def on_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        _ensure_local_only_threepid_allowed(self.hs)
         if self.hs.config.mas.enabled or self.hs.config.experimental.msc3861.enabled:
             raise NotFoundError(errcode=Codes.UNRECOGNIZED)
 
@@ -676,6 +690,7 @@ class ThreepidAddRestServlet(RestServlet):
 
     @interactive_auth_handler
     async def on_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        _ensure_local_only_threepid_allowed(self.hs)
         if not self.hs.config.registration.enable_3pid_changes:
             raise SynapseError(
                 400, "3PID changes are disabled on this server", Codes.FORBIDDEN
@@ -725,6 +740,7 @@ class ThreepidBindRestServlet(RestServlet):
         sid: StrictStr
 
     async def on_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        _ensure_local_only_threepid_allowed(self.hs)
         body = parse_and_validate_json_object_from_request(request, self.PostBody)
 
         requester = await self.auth.get_user_by_req(request)
@@ -756,6 +772,7 @@ class ThreepidUnbindRestServlet(RestServlet):
         """Unbind the given 3pid from a specific identity server, or identity servers that are
         known to have this 3pid bound
         """
+        _ensure_local_only_threepid_allowed(self.hs)
         requester = await self.auth.get_user_by_req(request)
         body = parse_and_validate_json_object_from_request(request, self.PostBody)
 
@@ -782,6 +799,7 @@ class ThreepidDeleteRestServlet(RestServlet):
         medium: Literal["email", "msisdn"]
 
     async def on_POST(self, request: SynapseRequest) -> tuple[int, JsonDict]:
+        _ensure_local_only_threepid_allowed(self.hs)
         if not self.hs.config.registration.enable_3pid_changes:
             raise SynapseError(
                 400, "3PID changes are disabled on this server", Codes.FORBIDDEN

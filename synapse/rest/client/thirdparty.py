@@ -23,6 +23,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from synapse.api.constants import ThirdPartyEntityKind
+from synapse.api.errors import SynapseError
 from synapse.http.server import HttpServer
 from synapse.http.servlet import RestServlet
 from synapse.http.site import SynapseRequest
@@ -36,17 +37,28 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _ensure_thirdparty_allowed(hs: "HomeServer") -> None:
+    if hs.config.server.local_only_mode:
+        raise SynapseError(
+            403,
+            "Third-party lookups are disabled in local-only mode",
+            "M_FORBIDDEN",
+        )
+
+
 class ThirdPartyProtocolsServlet(RestServlet):
     PATTERNS = client_patterns("/thirdparty/protocols")
 
     def __init__(self, hs: "HomeServer"):
         super().__init__()
 
+        self.hs = hs
         self.auth = hs.get_auth()
         self.appservice_handler = hs.get_application_service_handler()
 
     async def on_GET(self, request: SynapseRequest) -> tuple[int, JsonDict]:
         await self.auth.get_user_by_req(request, allow_guest=True)
+        _ensure_thirdparty_allowed(self.hs)
 
         protocols = await self.appservice_handler.get_3pe_protocols()
         return 200, protocols
@@ -58,6 +70,7 @@ class ThirdPartyProtocolServlet(RestServlet):
     def __init__(self, hs: "HomeServer"):
         super().__init__()
 
+        self.hs = hs
         self.auth = hs.get_auth()
         self.appservice_handler = hs.get_application_service_handler()
 
@@ -65,6 +78,7 @@ class ThirdPartyProtocolServlet(RestServlet):
         self, request: SynapseRequest, protocol: str
     ) -> tuple[int, JsonDict]:
         await self.auth.get_user_by_req(request, allow_guest=True)
+        _ensure_thirdparty_allowed(self.hs)
 
         protocols = await self.appservice_handler.get_3pe_protocols(
             only_protocol=protocol
@@ -81,6 +95,7 @@ class ThirdPartyUserServlet(RestServlet):
     def __init__(self, hs: "HomeServer"):
         super().__init__()
 
+        self.hs = hs
         self.auth = hs.get_auth()
         self.appservice_handler = hs.get_application_service_handler()
 
@@ -88,6 +103,7 @@ class ThirdPartyUserServlet(RestServlet):
         self, request: SynapseRequest, protocol: str
     ) -> tuple[int, list[JsonDict]]:
         await self.auth.get_user_by_req(request, allow_guest=True)
+        _ensure_thirdparty_allowed(self.hs)
 
         fields: dict[bytes, list[bytes]] = request.args  # type: ignore[assignment]
         fields.pop(b"access_token", None)
@@ -105,6 +121,7 @@ class ThirdPartyLocationServlet(RestServlet):
     def __init__(self, hs: "HomeServer"):
         super().__init__()
 
+        self.hs = hs
         self.auth = hs.get_auth()
         self.appservice_handler = hs.get_application_service_handler()
 
@@ -112,6 +129,7 @@ class ThirdPartyLocationServlet(RestServlet):
         self, request: SynapseRequest, protocol: str
     ) -> tuple[int, list[JsonDict]]:
         await self.auth.get_user_by_req(request, allow_guest=True)
+        _ensure_thirdparty_allowed(self.hs)
 
         fields: dict[bytes, list[bytes]] = request.args  # type: ignore[assignment]
         fields.pop(b"access_token", None)
